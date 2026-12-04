@@ -239,6 +239,7 @@ impl From<crate::plan::SkipReason> for &'static str {
             crate::plan::SkipReason::Incomplete => "incomplete",
             crate::plan::SkipReason::Unplayable => "unplayable",
             crate::plan::SkipReason::OverBudget => "over_budget",
+            crate::plan::SkipReason::Duplicate => "duplicate",
         }
     }
 }

@@ -7,6 +7,7 @@ import 'api/dev_import.dart';
 import 'api/device.dart';
 import 'api/playback.dart';
 import 'api/simple.dart';
+import 'api/sync.dart';
 
 import 'dart:async';
 import 'dart:convert';
@@ -32,6 +33,10 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   get rust_arc_decrement_strong_count_PlayerEventSubscriptionPtr => wire
       ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPlayerEventSubscriptionPtr;
 
+  CrossPlatformFinalizerArg
+  get rust_arc_decrement_strong_count_SyncCancelPtr => wire
+      ._rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSyncCancelPtr;
+
   @protected
   AnyhowException dco_decode_AnyhowException(dynamic raw);
 
@@ -48,6 +53,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SyncCancel
+  dco_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSyncCancel(
+    dynamic raw,
+  );
+
+  @protected
   DeviceLibrary
   dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDeviceLibrary(
     dynamic raw,
@@ -56,6 +67,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   PlayerEventSubscription
   dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPlayerEventSubscription(
+    dynamic raw,
+  );
+
+  @protected
+  SyncCancel
+  dco_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSyncCancel(
     dynamic raw,
   );
 
@@ -72,9 +89,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SyncCancel
+  dco_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSyncCancel(
+    dynamic raw,
+  );
+
+  @protected
   RustStreamSink<PlaybackEvent> dco_decode_StreamSink_playback_event_Sse(
     dynamic raw,
   );
+
+  @protected
+  RustStreamSink<SyncUpdate> dco_decode_StreamSink_sync_update_Sse(dynamic raw);
 
   @protected
   String dco_decode_String(dynamic raw);
@@ -99,6 +125,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   LibraryPage dco_decode_box_autoadd_library_page(dynamic raw);
+
+  @protected
+  PairedComputer dco_decode_box_autoadd_paired_computer(dynamic raw);
+
+  @protected
+  PairingCodeInfo dco_decode_box_autoadd_pairing_code_info(dynamic raw);
+
+  @protected
+  PhoneStorage dco_decode_box_autoadd_phone_storage(dynamic raw);
+
+  @protected
+  SyncIdentity dco_decode_box_autoadd_sync_identity(dynamic raw);
+
+  @protected
+  SyncReport dco_decode_box_autoadd_sync_report(dynamic raw);
 
   @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
@@ -176,7 +217,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64? dco_decode_opt_box_autoadd_i_64(dynamic raw);
 
   @protected
+  PairingCodeInfo? dco_decode_opt_box_autoadd_pairing_code_info(dynamic raw);
+
+  @protected
+  SyncReport? dco_decode_opt_box_autoadd_sync_report(dynamic raw);
+
+  @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  PairedComputer dco_decode_paired_computer(dynamic raw);
+
+  @protected
+  PairingCodeInfo dco_decode_pairing_code_info(dynamic raw);
+
+  @protected
+  PhoneStorage dco_decode_phone_storage(dynamic raw);
 
   @protected
   PlaybackEvent dco_decode_playback_event(dynamic raw);
@@ -192,6 +248,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PlaybackState dco_decode_playback_state(dynamic raw);
+
+  @protected
+  SyncIdentity dco_decode_sync_identity(dynamic raw);
+
+  @protected
+  SyncReport dco_decode_sync_report(dynamic raw);
+
+  @protected
+  SyncStage dco_decode_sync_stage(dynamic raw);
+
+  @protected
+  SyncUpdate dco_decode_sync_update(dynamic raw);
 
   @protected
   ThumbnailSize dco_decode_thumbnail_size(dynamic raw);
@@ -227,6 +295,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SyncCancel
+  sse_decode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSyncCancel(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   DeviceLibrary
   sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDeviceLibrary(
     SseDeserializer deserializer,
@@ -235,6 +309,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   PlayerEventSubscription
   sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPlayerEventSubscription(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SyncCancel
+  sse_decode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSyncCancel(
     SseDeserializer deserializer,
   );
 
@@ -251,7 +331,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  SyncCancel
+  sse_decode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSyncCancel(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   RustStreamSink<PlaybackEvent> sse_decode_StreamSink_playback_event_Sse(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  RustStreamSink<SyncUpdate> sse_decode_StreamSink_sync_update_Sse(
     SseDeserializer deserializer,
   );
 
@@ -280,6 +371,29 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   LibraryPage sse_decode_box_autoadd_library_page(SseDeserializer deserializer);
+
+  @protected
+  PairedComputer sse_decode_box_autoadd_paired_computer(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PairingCodeInfo sse_decode_box_autoadd_pairing_code_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  PhoneStorage sse_decode_box_autoadd_phone_storage(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SyncIdentity sse_decode_box_autoadd_sync_identity(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SyncReport sse_decode_box_autoadd_sync_report(SseDeserializer deserializer);
 
   @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
@@ -361,7 +475,26 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   PlatformInt64? sse_decode_opt_box_autoadd_i_64(SseDeserializer deserializer);
 
   @protected
+  PairingCodeInfo? sse_decode_opt_box_autoadd_pairing_code_info(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  SyncReport? sse_decode_opt_box_autoadd_sync_report(
+    SseDeserializer deserializer,
+  );
+
+  @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  PairedComputer sse_decode_paired_computer(SseDeserializer deserializer);
+
+  @protected
+  PairingCodeInfo sse_decode_pairing_code_info(SseDeserializer deserializer);
+
+  @protected
+  PhoneStorage sse_decode_phone_storage(SseDeserializer deserializer);
 
   @protected
   PlaybackEvent sse_decode_playback_event(SseDeserializer deserializer);
@@ -379,6 +512,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   PlaybackState sse_decode_playback_state(SseDeserializer deserializer);
+
+  @protected
+  SyncIdentity sse_decode_sync_identity(SseDeserializer deserializer);
+
+  @protected
+  SyncReport sse_decode_sync_report(SseDeserializer deserializer);
+
+  @protected
+  SyncStage sse_decode_sync_stage(SseDeserializer deserializer);
+
+  @protected
+  SyncUpdate sse_decode_sync_update(SseDeserializer deserializer);
 
   @protected
   ThumbnailSize sse_decode_thumbnail_size(SseDeserializer deserializer);
@@ -420,6 +565,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void
+  sse_encode_Auto_Owned_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSyncCancel(
+    SyncCancel self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
   sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerDeviceLibrary(
     DeviceLibrary self,
     SseSerializer serializer,
@@ -429,6 +581,13 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void
   sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPlayerEventSubscription(
     PlayerEventSubscription self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void
+  sse_encode_Auto_Ref_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSyncCancel(
+    SyncCancel self,
     SseSerializer serializer,
   );
 
@@ -447,8 +606,21 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void
+  sse_encode_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSyncCancel(
+    SyncCancel self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_StreamSink_playback_event_Sse(
     RustStreamSink<PlaybackEvent> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_StreamSink_sync_update_Sse(
+    RustStreamSink<SyncUpdate> self,
     SseSerializer serializer,
   );
 
@@ -482,6 +654,36 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   @protected
   void sse_encode_box_autoadd_library_page(
     LibraryPage self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_paired_computer(
+    PairedComputer self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_pairing_code_info(
+    PairingCodeInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_phone_storage(
+    PhoneStorage self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_sync_identity(
+    SyncIdentity self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_box_autoadd_sync_report(
+    SyncReport self,
     SseSerializer serializer,
   );
 
@@ -588,7 +790,34 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   );
 
   @protected
+  void sse_encode_opt_box_autoadd_pairing_code_info(
+    PairingCodeInfo? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_sync_report(
+    SyncReport? self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_paired_computer(
+    PairedComputer self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_pairing_code_info(
+    PairingCodeInfo self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_phone_storage(PhoneStorage self, SseSerializer serializer);
 
   @protected
   void sse_encode_playback_event(PlaybackEvent self, SseSerializer serializer);
@@ -613,6 +842,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_playback_state(PlaybackState self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_sync_identity(SyncIdentity self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_sync_report(SyncReport self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_sync_stage(SyncStage self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_sync_update(SyncUpdate self, SseSerializer serializer);
 
   @protected
   void sse_encode_thumbnail_size(ThumbnailSize self, SseSerializer serializer);
@@ -713,5 +954,39 @@ class RustLibWire implements BaseWire {
       );
   late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPlayerEventSubscription =
       _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerPlayerEventSubscriptionPtr
+          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
+
+  void
+  rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSyncCancel(
+    ffi.Pointer<ffi.Void> ptr,
+  ) {
+    return _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSyncCancel(
+      ptr,
+    );
+  }
+
+  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSyncCancelPtr =
+      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
+        'frbgen_mytunes_pod_rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSyncCancel',
+      );
+  late final _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSyncCancel =
+      _rust_arc_increment_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSyncCancelPtr
+          .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
+
+  void
+  rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSyncCancel(
+    ffi.Pointer<ffi.Void> ptr,
+  ) {
+    return _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSyncCancel(
+      ptr,
+    );
+  }
+
+  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSyncCancelPtr =
+      _lookup<ffi.NativeFunction<ffi.Void Function(ffi.Pointer<ffi.Void>)>>(
+        'frbgen_mytunes_pod_rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSyncCancel',
+      );
+  late final _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSyncCancel =
+      _rust_arc_decrement_strong_count_RustOpaque_flutter_rust_bridgefor_generatedRustAutoOpaqueInnerSyncCancelPtr
           .asFunction<void Function(ffi.Pointer<ffi.Void>)>();
 }

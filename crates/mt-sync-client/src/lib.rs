@@ -6,12 +6,14 @@
 //! album batch. Applying metadata to the phone's database is the caller's job
 //! (E9.S3), done in the `on_batch` callback.
 
+pub mod device;
 pub mod identity;
 pub mod tls;
 
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
 use mt_sync_proto::have::{self, HaveEntry};
 use mt_sync_proto::wire::{
@@ -55,6 +57,9 @@ pub enum SyncError {
     /// A compressed or encoded body was malformed.
     #[error("malformed response: {0}")]
     Malformed(String),
+    /// The owner cancelled the sync. Finished albums stay on the phone.
+    #[error("sync cancelled")]
+    Cancelled,
 }
 
 type Result<T> = std::result::Result<T, SyncError>;
@@ -293,6 +298,17 @@ impl SyncClient {
     ///
     /// [`SyncError::UnsafePath`], [`SyncError::Digest`], or a network/storage error.
     pub async fn download(&self, root: &Path, file: &WireFile) -> Result<PathBuf> {
+        Ok(self.download_counted(root, file).await?.0)
+    }
+
+    /// Like [`SyncClient::download`], also returning how many bytes came over
+    /// the network (0 when an already verified file was reused).
+    ///
+    /// # Errors
+    ///
+    /// As for [`SyncClient::download`].
+    pub async fn download_counted(&self, root: &Path, file: &WireFile) -> Result<(PathBuf, u64)> {
+        let mut fetched = 0u64;
         let relative = safe_rel_path(&file.rel_path, &file.hash)?;
         let destination = root.join(&relative);
         if let Some(dir) = destination.parent() {
@@ -303,7 +319,7 @@ impl SyncClient {
             .is_ok_and(|m| m.len() == file.size)
             && hash_file(&destination).await? == file.hash
         {
-            return Ok(destination);
+            return Ok((destination, 0));
         }
         let part = part_path(&destination);
         let mut offset = tokio::fs::metadata(&part).await.map_or(0, |m| m.len());
@@ -330,6 +346,7 @@ impl SyncClient {
             };
             while let Some(chunk) = response.chunk().await? {
                 out.write_all(&chunk).await?;
+                fetched += chunk.len() as u64;
             }
             out.sync_all().await?;
         }
@@ -338,7 +355,7 @@ impl SyncClient {
             return Err(SyncError::Digest(file.rel_path.clone()));
         }
         tokio::fs::rename(&part, &destination).await?;
-        Ok(destination)
+        Ok((destination, fetched))
     }
 }
 
@@ -433,7 +450,12 @@ pub struct RunReport {
     pub batches: Vec<u32>,
     /// Bytes in published batches.
     pub bytes: u64,
+    /// Bytes that came over the network (files reused from earlier attempts excluded).
+    pub downloaded_bytes: u64,
 }
+
+/// Artwork frames for one batch: `(artwork id, size class 3 or 6, JPEG)`.
+pub type ArtworkFrames = [(String, u8, Vec<u8>)];
 
 /// Downloads every file of `plan` into `root`, at most `concurrency` at a
 /// time, in plan order. When all files of a batch are verified, calls
@@ -454,90 +476,153 @@ pub async fn run_plan<F>(
 where
     F: FnMut(&WireBatch) -> Result<()>,
 {
+    let never = AtomicBool::new(false);
+    run_plan_with(
+        client,
+        session,
+        plan,
+        root,
+        concurrency,
+        &never,
+        |batch, _| on_batch(batch),
+    )
+    .await
+}
+
+/// [`run_plan`] with cancellation, also fetching each batch's artwork before
+/// handing it to `on_batch`. Once `cancel` is set no new download starts, the
+/// in-flight ones are abandoned (their partial files stay for resumption) and
+/// [`SyncError::Cancelled`] is returned.
+///
+/// # Errors
+///
+/// [`SyncError::Cancelled`], or the first download, callback or reporting error.
+pub async fn run_plan_with<F>(
+    client: &SyncClient,
+    session: &str,
+    plan: &PlanResponse,
+    root: &Path,
+    concurrency: usize,
+    cancel: &AtomicBool,
+    mut on_batch: F,
+) -> Result<RunReport>
+where
+    F: FnMut(&WireBatch, &ArtworkFrames) -> Result<()>,
+{
     let semaphore = Arc::new(tokio::sync::Semaphore::new(concurrency.max(1)));
-    let mut remaining: HashMap<u32, usize> = plan
-        .batches
-        .iter()
-        .map(|b| (b.batch, b.files.len()))
-        .collect();
-    let by_index: HashMap<u32, &WireBatch> = plan.batches.iter().map(|b| (b.batch, b)).collect();
+    let mut state = RunState {
+        remaining: plan
+            .batches
+            .iter()
+            .map(|b| (b.batch, b.files.len()))
+            .collect(),
+        downloaded: 0,
+        by_index: plan.batches.iter().map(|b| (b.batch, b)).collect(),
+        client,
+        session,
+        plan_id: plan.plan_id,
+        cancel,
+    };
     let mut tasks = tokio::task::JoinSet::new();
-    for batch in &plan.batches {
-        for file in &batch.files {
-            let permit = semaphore
-                .clone()
-                .acquire_owned()
-                .await
-                .map_err(|e| SyncError::Io(std::io::Error::other(e)))?;
-            let task_client = client.clone();
-            let root = root.to_path_buf();
-            let file = file.clone();
-            let index = batch.batch;
-            tasks.spawn(async move {
-                let result = task_client.download(&root, &file).await.map(|_| index);
-                drop(permit);
-                result
-            });
-            // Reap finished downloads as we go, so batches publish early.
-            while let Some(done) = tasks.try_join_next() {
-                finish(
-                    done,
-                    &mut remaining,
-                    &by_index,
-                    &mut on_batch,
-                    client,
-                    session,
-                    plan.plan_id,
-                )
-                .await?;
+    let outcome: Result<()> = async {
+        for batch in &plan.batches {
+            for file in &batch.files {
+                if cancel.load(AtomicOrdering::Relaxed) {
+                    return Err(SyncError::Cancelled);
+                }
+                let permit = semaphore
+                    .clone()
+                    .acquire_owned()
+                    .await
+                    .map_err(|e| SyncError::Io(std::io::Error::other(e)))?;
+                let task_client = client.clone();
+                let root = root.to_path_buf();
+                let file = file.clone();
+                let index = batch.batch;
+                tasks.spawn(async move {
+                    let result = task_client
+                        .download_counted(&root, &file)
+                        .await
+                        .map(|(_, fetched)| (index, fetched));
+                    drop(permit);
+                    result
+                });
+                // Reap finished downloads as we go, so batches publish early.
+                while let Some(done) = tasks.try_join_next() {
+                    state.finish(done, &mut on_batch).await?;
+                }
             }
         }
+        while let Some(done) = tasks.join_next().await {
+            if cancel.load(AtomicOrdering::Relaxed) {
+                return Err(SyncError::Cancelled);
+            }
+            state.finish(done, &mut on_batch).await?;
+        }
+        Ok(())
     }
-    while let Some(done) = tasks.join_next().await {
-        finish(
-            done,
-            &mut remaining,
-            &by_index,
-            &mut on_batch,
-            client,
-            session,
-            plan.plan_id,
-        )
-        .await?;
+    .await;
+    if outcome.is_err() {
+        tasks.abort_all();
     }
+    outcome?;
     let done: Vec<&WireBatch> = plan
         .batches
         .iter()
-        .filter(|b| remaining.get(&b.batch) == Some(&0))
+        .filter(|b| state.remaining.get(&b.batch) == Some(&0))
         .collect();
     Ok(RunReport {
         batches: done.iter().map(|b| b.batch).collect(),
         bytes: done.iter().map(|b| b.bytes).sum(),
+        downloaded_bytes: state.downloaded,
     })
 }
 
-async fn finish<F>(
-    done: std::result::Result<Result<u32>, tokio::task::JoinError>,
-    remaining: &mut HashMap<u32, usize>,
-    by_index: &HashMap<u32, &WireBatch>,
-    on_batch: &mut F,
-    client: &SyncClient,
-    session: &str,
+/// One [`run_plan_with`] call: per-batch countdown and the session it reports to.
+struct RunState<'a> {
+    remaining: HashMap<u32, usize>,
+    downloaded: u64,
+    by_index: HashMap<u32, &'a WireBatch>,
+    client: &'a SyncClient,
+    session: &'a str,
     plan_id: Uuid,
-) -> Result<()>
-where
-    F: FnMut(&WireBatch) -> Result<()>,
-{
-    let index = done.map_err(|e| SyncError::Io(std::io::Error::other(e)))??;
-    let left = remaining.entry(index).or_default();
-    *left = left.saturating_sub(1);
-    if *left == 0
-        && let Some(batch) = by_index.get(&index)
+    cancel: &'a AtomicBool,
+}
+
+impl RunState<'_> {
+    /// Accounts for one finished download; publishes its batch when complete.
+    async fn finish<F>(
+        &mut self,
+        done: std::result::Result<Result<(u32, u64)>, tokio::task::JoinError>,
+        on_batch: &mut F,
+    ) -> Result<()>
+    where
+        F: FnMut(&WireBatch, &ArtworkFrames) -> Result<()>,
     {
-        on_batch(batch)?;
-        client.progress(session, plan_id, vec![index]).await?;
+        let (index, fetched) = done.map_err(|e| SyncError::Io(std::io::Error::other(e)))??;
+        self.downloaded += fetched;
+        // The one place batches publish, so a cancel can never be overtaken by a
+        // download that finished just after it.
+        if self.cancel.load(AtomicOrdering::Relaxed) {
+            return Err(SyncError::Cancelled);
+        }
+        let left = self.remaining.entry(index).or_default();
+        *left = left.saturating_sub(1);
+        if *left == 0
+            && let Some(batch) = self.by_index.get(&index).copied()
+        {
+            let artwork = if batch.artwork.is_empty() {
+                Vec::new()
+            } else {
+                self.client.artwork(self.session, index).await?
+            };
+            on_batch(batch, &artwork)?;
+            self.client
+                .progress(self.session, self.plan_id, vec![index])
+                .await?;
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 #[cfg(test)]

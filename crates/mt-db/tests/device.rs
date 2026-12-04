@@ -17,6 +17,7 @@ fn device_migration_creates_the_local_library_and_groups_compilations() {
         "playlist_items",
         "playlists",
         "state",
+        "sync_staged_tracks",
         "tracks",
     ];
     let mut query = db

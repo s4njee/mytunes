@@ -3320,11 +3320,16 @@ dependencies = [
  "jni 0.22.4",
  "mt-audio",
  "mt-db",
+ "mt-sync-client",
+ "mt-sync-proto",
+ "mt-sync-server",
  "mt-types",
  "ndk-context",
  "rusqlite",
  "serde_json",
  "tempfile",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

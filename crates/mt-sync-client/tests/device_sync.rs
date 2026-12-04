@@ -1,0 +1,434 @@
+//! E9.S3: the phone's sync engine against a real desktop server and real
+//! device database. AC2 (album-batch commits, orphan cleanup) and AC3 (any
+//! interruption leaves a playable library; resuming reuses verified files).
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use mt_sync_client::device::{
+    self, DeviceSession, Storage, SyncProgress, have_list, library_root, stage, sync_device,
+};
+use mt_sync_client::identity::{ClientIdentity, parse_fingerprint};
+use mt_sync_client::{SyncClient, SyncError, part_path};
+use mt_sync_proto::wire::{BeginRequest, PairRequest};
+use mt_sync_server::{ServerConfig, SyncServer};
+use uuid::Uuid;
+
+struct Desktop {
+    _dir: tempfile::TempDir,
+    db: PathBuf,
+    media: PathBuf,
+    identity: PathBuf,
+    art: String,
+}
+
+/// Adds a track whose file content is derived from `seed`.
+fn add_track(
+    desktop: &Desktop,
+    seed: u8,
+    album: &str,
+    track_no: i64,
+    with_art: bool,
+) -> (Uuid, u64) {
+    let db = mt_db::open_desktop(&desktop.db).expect("open the desktop library");
+    let id = Uuid::now_v7();
+    let content: Vec<u8> = (0..150_000u32)
+        .map(|i| (i as u8).wrapping_mul(seed | 1) ^ seed)
+        .collect();
+    let path = desktop.media.join(format!("{id}.mp3"));
+    std::fs::write(&path, &content).expect("write a media file");
+    db.execute(
+        "INSERT INTO tracks (id, file_path, file_rev, file_hash, size_bytes, title, artist, album_artist,
+                             album, track_no, disc_no, codec, artwork_id)
+         VALUES (?1, ?2, 1, ?3, ?4, ?5, 'Artist', 'Artist', ?6, ?7, 1, 'mp3', ?8)",
+        rusqlite::params![
+            id.to_string(),
+            path.to_string_lossy(),
+            blake3::hash(&content).as_bytes().to_vec(),
+            content.len() as i64,
+            format!("{album} {track_no}"),
+            album,
+            track_no,
+            with_art.then(|| desktop.art.clone()),
+        ],
+    )
+    .expect("seed a track");
+    (id, content.len() as u64)
+}
+
+fn desktop() -> Desktop {
+    let dir = tempfile::tempdir().expect("create a temporary directory");
+    let desktop = Desktop {
+        db: dir.path().join("library.sqlite"),
+        media: dir.path().join("media"),
+        identity: dir.path().join("identity"),
+        art: "cd".repeat(32),
+        _dir: dir,
+    };
+    std::fs::create_dir_all(&desktop.media).expect("create the media folder");
+    let db = mt_db::open_desktop(&desktop.db).expect("open the desktop library");
+    db.execute(
+        "INSERT INTO artwork (id, thumb_300, thumb_600) VALUES (?1, X'FFD8AA', X'FFD8BBCC')",
+        [&desktop.art],
+    )
+    .expect("seed artwork");
+    desktop
+}
+
+struct Phone {
+    _dir: tempfile::TempDir,
+    db: PathBuf,
+    client: SyncClient,
+    session: DeviceSession,
+}
+
+async fn pair(desktop: &Desktop) -> (SyncServer, Phone) {
+    let mut config = ServerConfig::new(
+        desktop.db.clone(),
+        desktop.identity.clone(),
+        "Test PC".into(),
+    );
+    config.bind = "127.0.0.1:0".parse().expect("loopback address");
+    config.advertise = false;
+    let server = SyncServer::start(config)
+        .await
+        .expect("start the sync server");
+    let host = server.local_addr().to_string();
+    let qr = server.begin_pairing(vec![host.clone()], Duration::from_secs(300));
+    let identity = ClientIdentity::generate("Phone").expect("generate an identity");
+    let client = SyncClient::new(&host, parse_fingerprint(&qr.fp).expect("pin"), &identity)
+        .expect("build the client");
+    let device_id = Uuid::new_v4();
+    client
+        .pair(&PairRequest {
+            token: qr.token,
+            device_id,
+            device_name: "Phone".into(),
+            model: None,
+            platform: "ios".into(),
+        })
+        .await
+        .expect("pair");
+    let dir = tempfile::tempdir().expect("create the phone directory");
+    let db = dir.path().join("device.sqlite");
+    mt_db::open_device(&db).expect("create the device library");
+    let phone = Phone {
+        db,
+        client,
+        session: DeviceSession {
+            device_id,
+            storage: Storage {
+                capacity_bytes: 100_000_000,
+                free_bytes: 50_000_000,
+                reserve_bytes: 0,
+            },
+            concurrency: 1,
+        },
+        _dir: dir,
+    };
+    (server, phone)
+}
+
+/// Every visible track's file exists, has its recorded size, and matches the
+/// digest in its name; no staged metadata is visible.
+fn assert_consistent(db_path: &Path) -> usize {
+    let root = library_root(db_path);
+    let db = mt_db::open_device(db_path).expect("open the device library");
+    let mut statement = db
+        .prepare("SELECT rel_path, size_bytes FROM tracks")
+        .expect("query tracks");
+    let rows: Vec<(String, i64)> = statement
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .expect("read tracks")
+        .collect::<Result<_, _>>()
+        .expect("read tracks");
+    for (rel_path, size) in &rows {
+        let bytes =
+            std::fs::read(root.join(rel_path)).unwrap_or_else(|_| panic!("{rel_path} is missing"));
+        assert_eq!(bytes.len() as i64, *size, "{rel_path} has the wrong size");
+        let stem = Path::new(rel_path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .expect("file name");
+        assert_eq!(
+            blake3::hash(&bytes).to_hex().as_str(),
+            stem,
+            "{rel_path} is corrupt"
+        );
+    }
+    rows.len()
+}
+
+fn count(db_path: &Path, sql: &str) -> i64 {
+    mt_db::open_device(db_path)
+        .expect("open the device library")
+        .query_row(sql, [], |r| r.get(0))
+        .expect("count")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn full_sync_publishes_albums_skips_duplicates_and_returns_plays() {
+    let desktop = desktop();
+    let (a1, a1_size) = add_track(&desktop, 1, "Alpha", 1, true);
+    let (_, a2_size) = add_track(&desktop, 2, "Alpha", 2, true);
+    let (_, b1_size) = add_track(&desktop, 3, "Beta", 1, false);
+    // A byte-identical copy of Alpha 1 in another album goes to the phone once.
+    let (dup, _) = add_track(&desktop, 1, "Gamma", 1, false);
+    let (server, phone) = pair(&desktop).await;
+
+    let mut seen = Vec::new();
+    let summary = sync_device(
+        &phone.client,
+        &phone.db,
+        &library_root(&phone.db),
+        &phone.session,
+        Arc::new(AtomicBool::new(false)),
+        |p| seen.push(p),
+    )
+    .await
+    .expect("sync");
+    assert_eq!((summary.batches, summary.added, summary.removed), (2, 3, 0));
+    assert_eq!(summary.downloaded_bytes, a1_size + a2_size + b1_size);
+    assert_eq!(summary.skipped, vec![(dup, "duplicate".to_owned())]);
+    assert!(matches!(seen.first(), Some(SyncProgress::Preparing)));
+    assert!(matches!(
+        seen.get(1),
+        Some(SyncProgress::Planned { files: 3, .. })
+    ));
+    assert_eq!(
+        seen.iter()
+            .filter(|p| matches!(p, SyncProgress::AlbumReady { .. }))
+            .count(),
+        2
+    );
+    assert!(matches!(seen.last(), Some(SyncProgress::Complete)));
+
+    assert_eq!(assert_consistent(&phone.db), 3);
+    assert_eq!(
+        count(&phone.db, "SELECT count(*) FROM sync_staged_tracks"),
+        0
+    );
+    assert_eq!(
+        count(
+            &phone.db,
+            "SELECT count(*) FROM tracks WHERE artwork_id IS NOT NULL"
+        ),
+        2
+    );
+    assert_eq!(count(&phone.db, "SELECT count(*) FROM artwork"), 1);
+
+    // The phone plays Alpha 1; the next sync moves nothing but reports the play.
+    {
+        let db = mt_db::open_device(&phone.db).expect("open the device library");
+        db.execute(
+            "INSERT INTO events (event_id, ts, kind, payload) VALUES (?1, 5000, 'play', ?2)",
+            rusqlite::params![Uuid::new_v4(), format!(r#"{{"track":"{a1}"}}"#)],
+        )
+        .expect("record a play");
+    }
+    let again = sync_device(
+        &phone.client,
+        &phone.db,
+        &library_root(&phone.db),
+        &phone.session,
+        Arc::new(AtomicBool::new(false)),
+        |_| {},
+    )
+    .await
+    .expect("second sync");
+    assert_eq!(
+        (again.batches, again.downloaded_bytes, again.events_acked),
+        (0, 0, 1)
+    );
+    assert_eq!(
+        count(&phone.db, "SELECT count(*) FROM events WHERE acked = 0"),
+        0
+    );
+    let plays: i64 = mt_db::open_desktop(&desktop.db)
+        .expect("open the desktop library")
+        .query_row(
+            "SELECT play_count FROM tracks WHERE id = ?1",
+            [a1.to_string()],
+            |r| r.get(0),
+        )
+        .expect("read plays");
+    assert_eq!(plays, 1);
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_keeps_finished_albums_and_the_next_sync_fetches_only_the_rest() {
+    let desktop = desktop();
+    add_track(&desktop, 1, "Alpha", 1, false);
+    add_track(&desktop, 2, "Alpha", 2, false);
+    let (_, b1_size) = add_track(&desktop, 3, "Beta", 1, false);
+    let (server, phone) = pair(&desktop).await;
+
+    let cancel = Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let result = sync_device(
+        &phone.client,
+        &phone.db,
+        &library_root(&phone.db),
+        &phone.session,
+        cancel,
+        move |p| {
+            if matches!(p, SyncProgress::AlbumReady { .. }) {
+                flag.store(true, Ordering::Relaxed);
+            }
+        },
+    )
+    .await;
+    assert!(matches!(result, Err(SyncError::Cancelled)), "{result:?}");
+    // Exactly the first album is visible and playable; the rest is only staged.
+    assert_eq!(assert_consistent(&phone.db), 2);
+    assert_eq!(
+        count(&phone.db, "SELECT count(*) FROM sync_staged_tracks"),
+        1
+    );
+
+    let summary = sync_device(
+        &phone.client,
+        &phone.db,
+        &library_root(&phone.db),
+        &phone.session,
+        Arc::new(AtomicBool::new(false)),
+        |_| {},
+    )
+    .await
+    .expect("resume");
+    // A download already in flight when the owner cancelled may have finished and
+    // is reused; Alpha's files are never fetched again.
+    assert_eq!(summary.batches, 1);
+    assert!(
+        summary.downloaded_bytes <= b1_size,
+        "{}",
+        summary.downloaded_bytes
+    );
+    assert_eq!(assert_consistent(&phone.db), 3);
+    assert_eq!(
+        count(&phone.db, "SELECT count(*) FROM sync_staged_tracks"),
+        0
+    );
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn crash_after_staging_and_mid_download_then_removal_cleans_up() {
+    let desktop = desktop();
+    add_track(&desktop, 1, "Alpha", 1, false);
+    let (beta, _) = add_track(&desktop, 3, "Beta", 1, false);
+    let (server, phone) = pair(&desktop).await;
+    let root = library_root(&phone.db);
+    sync_device(
+        &phone.client,
+        &phone.db,
+        &root,
+        &phone.session,
+        Arc::new(AtomicBool::new(false)),
+        |_| {},
+    )
+    .await
+    .expect("first sync");
+    assert_eq!(assert_consistent(&phone.db), 2);
+
+    // The owner deselects Beta and adds Delta on the desktop.
+    mt_db::open_desktop(&desktop.db)
+        .expect("open the desktop library")
+        .execute(
+            "UPDATE tracks SET checked = 0 WHERE id = ?1",
+            [beta.to_string()],
+        )
+        .expect("uncheck Beta");
+    let (_, delta_size) = add_track(&desktop, 9, "Delta", 1, false);
+
+    // Phone runs the session up to staging, starts Delta's download, then dies.
+    let mut db = mt_db::open_device(&phone.db).expect("open the device library");
+    let begin = phone
+        .client
+        .begin(&BeginRequest {
+            device_id: phone.session.device_id,
+            schema_v: device::DEVICE_ROW_FORMAT,
+            capacity_bytes: 100_000_000,
+            free_bytes: 50_000_000,
+            reserve_bytes: 0,
+            track_count: 2,
+            last_plan_id: None,
+        })
+        .await
+        .expect("begin");
+    phone
+        .client
+        .put_have(&begin.session, &have_list(&db).expect("have-list"))
+        .await
+        .expect("have");
+    let plan = phone.client.plan(&begin.session).await.expect("plan");
+    let rows = phone
+        .client
+        .metadata_page(&begin.session, 0)
+        .await
+        .expect("metadata");
+    stage(&mut db, &plan, &rows).expect("stage");
+    let delta = plan.batches[0].files[0].clone();
+    let destination = root.join(&delta.rel_path);
+    std::fs::create_dir_all(destination.parent().expect("parent")).expect("create music dir");
+    let full = std::fs::read(
+        desktop
+            .media
+            .read_dir()
+            .expect("media")
+            .flatten()
+            .find(|e| {
+                std::fs::read(e.path())
+                    .is_ok_and(|b| blake3::hash(&b).to_hex().as_str() == delta.hash)
+            })
+            .expect("Delta's source")
+            .path(),
+    )
+    .expect("read Delta");
+    std::fs::write(part_path(&destination), &full[..40_000]).expect("write a partial download");
+    drop(db);
+
+    // After the crash: Beta's removal is applied, Delta isn't visible, Alpha plays.
+    assert_eq!(assert_consistent(&phone.db), 1);
+    assert_eq!(
+        count(&phone.db, "SELECT count(*) FROM sync_staged_tracks"),
+        1
+    );
+
+    let summary = sync_device(
+        &phone.client,
+        &phone.db,
+        &root,
+        &phone.session,
+        Arc::new(AtomicBool::new(false)),
+        |_| {},
+    )
+    .await
+    .expect("resume");
+    assert_eq!(summary.batches, 1);
+    assert_eq!(
+        summary.downloaded_bytes,
+        delta_size - 40_000,
+        "the partial file is resumed"
+    );
+    assert_eq!(summary.files_deleted, 1, "Beta's file is deleted");
+    assert_eq!(assert_consistent(&phone.db), 2);
+    let files = walk(&root.join("music"));
+    assert_eq!(files.len(), 2, "only Alpha and Delta remain: {files:?}");
+    server.stop().await;
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if entry.path().is_dir() {
+            out.extend(walk(&entry.path()));
+        } else {
+            out.push(entry.path());
+        }
+    }
+    out
+}

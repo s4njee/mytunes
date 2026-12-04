@@ -285,6 +285,7 @@ impl DesktopStore {
                     priority: 0,
                     disc: disc.and_then(|d| u32::try_from(d).ok()).unwrap_or(0),
                     track_no: track_no.and_then(|t| u32::try_from(t).ok()).unwrap_or(0),
+                    content: hash.as_deref().and_then(|h| <[u8; 32]>::try_from(h).ok()),
                 },
                 hash_hex: hash.map(|h| crate::identity::hex(&h)).unwrap_or_default(),
                 extension,

@@ -55,6 +55,9 @@ pub struct LibraryTrack {
     pub disc: u32,
     /// Track number, for ordering within an album.
     pub track_no: u32,
+    /// Content digest of the file. Byte-identical files go to the phone once
+    /// (backlog-transfer ET2 AC3); the phone's paths are content-addressed.
+    pub content: Option<[u8; 32]>,
 }
 
 /// The phone's side of the inputs.
@@ -116,6 +119,8 @@ pub enum SkipReason {
     Unplayable,
     /// Its album didn't fit the budget.
     OverBudget,
+    /// A byte-identical file is already on the phone or earlier in the plan.
+    Duplicate,
 }
 
 /// A selected track left out of the plan.
@@ -220,7 +225,41 @@ pub fn plan_sync(
     let max_batch = options.max_batch_bytes.max(1);
     let mut batches: Vec<Batch> = Vec::new();
     let mut used: u64 = 0;
-    for (_, key, tracks) in ordered {
+    // One owner per content: the copy the phone keeps, otherwise the first copy in
+    // plan order. Every other copy is a duplicate, whether or not its owner's album
+    // fits, so the plan doesn't change from one sync to the next.
+    let mut owner: HashMap<[u8; 32], TrackKey> = device
+        .have
+        .iter()
+        .filter(|h| kept.contains(&h.track))
+        .filter_map(|h| {
+            by_key
+                .get(&h.track)
+                .and_then(|t| t.content)
+                .map(|c| (c, h.track))
+        })
+        .collect();
+    for (_, _, album) in &ordered {
+        for track in album {
+            if let Some(c) = track.content {
+                owner.entry(c).or_insert(track.track);
+            }
+        }
+    }
+    for (_, key, album) in ordered {
+        let mut tracks = Vec::with_capacity(album.len());
+        for track in album {
+            match track.content.and_then(|c| owner.get(&c)) {
+                Some(first) if *first != track.track => skipped.push(Skipped {
+                    track: track.track,
+                    reason: SkipReason::Duplicate,
+                }),
+                _ => tracks.push(track),
+            }
+        }
+        if tracks.is_empty() {
+            continue;
+        }
         let album_bytes = tracks
             .iter()
             .fold(0u64, |sum, t| sum.saturating_add(t.size));
@@ -286,6 +325,7 @@ mod tests {
             priority: 0,
             disc: 1,
             track_no: u32::from(id),
+            content: Some([id; 32]),
         }
     }
 
@@ -355,6 +395,35 @@ mod tests {
                 .count()
                 == 2
         );
+    }
+
+    #[test]
+    fn identical_files_go_once_even_across_albums() {
+        let mut twin = track(2, "b", 10);
+        twin.content = Some([1; 32]);
+        let mut twin_of_kept = track(3, "c", 10);
+        twin_of_kept.content = Some([9; 32]);
+        let library = [track(1, "a", 10), twin, twin_of_kept, track(9, "z", 10)];
+        let device = DeviceInputs {
+            have: vec![have(9, 1)],
+            free_bytes: 1_000,
+            reserve_bytes: 0,
+        };
+        let plan = plan_sync(&library, &device, PlanOptions::default());
+        let sent: Vec<_> = plan
+            .batches
+            .iter()
+            .flat_map(|b| &b.files)
+            .map(|f| f.track[0])
+            .collect();
+        assert_eq!(sent, vec![1]);
+        let dups: Vec<_> = plan
+            .skipped
+            .iter()
+            .filter(|s| s.reason == SkipReason::Duplicate)
+            .map(|s| s.track[0])
+            .collect();
+        assert_eq!(dups, vec![2, 3]);
     }
 
     #[test]

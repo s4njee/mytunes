@@ -39,6 +39,8 @@ fn scenario() -> impl Strategy<Value = (Vec<LibraryTrack>, DeviceInputs, PlanOpt
         0u32..5,
         1u32..3,
         1u32..30,
+        // Few distinct contents, so byte-identical files are common.
+        0u8..40,
     );
     (
         prop::collection::btree_map(0u8..200, track, 0..60),
@@ -51,16 +53,19 @@ fn scenario() -> impl Strategy<Value = (Vec<LibraryTrack>, DeviceInputs, PlanOpt
             let library: Vec<LibraryTrack> = lib
                 .into_iter()
                 .map(
-                    |(id, (rev, size, selected, status, album, priority, disc, no))| LibraryTrack {
-                        track: key(id),
-                        file_rev: rev,
-                        size,
-                        selected,
-                        status,
-                        album_key: format!("album-{album}"),
-                        priority,
-                        disc,
-                        track_no: no,
+                    |(id, (rev, size, selected, status, album, priority, disc, no, content))| {
+                        LibraryTrack {
+                            track: key(id),
+                            file_rev: rev,
+                            size,
+                            selected,
+                            status,
+                            album_key: format!("album-{album}"),
+                            priority,
+                            disc,
+                            track_no: no,
+                            content: Some([content; 32]),
+                        }
                     },
                 )
                 .collect();

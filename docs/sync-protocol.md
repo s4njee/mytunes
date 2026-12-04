@@ -86,11 +86,12 @@ Body: `{"events":[{"event_id":"<uuid>","ts":<ms>,"kind":"play|skip|rating|otg","
  "batches":[{"batch":0,"key":"album:<hash>","bytes":712000000,"artwork":["<id>"],
              "files":[{"track":"<id>","rev":3,"size":8123456,"hash":"<blake3 hex>",
                        "rel_path":"music/ab/<hash>.mp3"}]}],
- "skipped":[{"track":"<id>","reason":"incomplete|unplayable|over_budget"}]}
+ "skipped":[{"track":"<id>","reason":"incomplete|unplayable|over_budget|duplicate"}]}
 ```
 - `remove` lists tracks the phone has that are no longer selected, plus tracks whose `file_rev` changed. A changed track is also re-added in a batch.
 - `batches` hold the additions, in priority order (ET6 extends the order later). One album is one batch. An album over 1 GB is split into consecutive batches by disc and track number.
 - `skipped` reports what was left out and why. Tracks flagged `incomplete` or `unplayable` at import (ET1) are never planned.
+- Byte-identical files go to the phone once (ET2 AC3), because phone paths are content-addressed. Each content has one owner: the copy the phone already keeps, otherwise the first copy in plan order. Every other copy is skipped as `duplicate`, even if the owner's album doesn't fit the budget, so the plan doesn't change from one sync to the next.
 - The plan never schedules more bytes than `budget_bytes = free_bytes + bytes freed by real removals − reserve_bytes`. Replaced files (changed `file_rev`) aren't credited, because the new copy lands before the old one is deleted.
 
 ### 3.6 `GET /v1/sync/{session}/metadata?page=N`

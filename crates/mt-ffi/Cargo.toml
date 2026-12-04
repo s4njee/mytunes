@@ -21,11 +21,18 @@ anyhow = "=1.0.104"
 blake3 = "=1.8.7"
 mt-audio.workspace = true
 mt-db.workspace = true
+mt-sync-client.workspace = true
+mt-sync-proto.workspace = true
 mt-types.workspace = true
 flutter_rust_bridge = "=2.13.0"
 rusqlite.workspace = true
 serde_json.workspace = true
 tempfile = "=3.27.0"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "time"] }
+uuid = { version = "=1.29.3", features = ["v4"] }
+
+[dev-dependencies]
+mt-sync-server.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "=0.22.4"

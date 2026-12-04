@@ -12,7 +12,10 @@ use crate::database::{Schema, open_database};
 
 const DEVICE_SCHEMA: Schema = Schema {
     application_id: i32::from_be_bytes(*b"MTDV"),
-    migrations: &[(1, include_str!("../migrations/device/V1.sql"))],
+    migrations: &[
+        (1, include_str!("../migrations/device/V1.sql")),
+        (2, include_str!("../migrations/device/V2.sql")),
+    ],
 };
 
 /// The most recent device library schema this release can open.
