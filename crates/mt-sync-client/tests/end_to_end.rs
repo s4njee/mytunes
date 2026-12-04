@@ -117,6 +117,11 @@ async fn pair_sync_commit_then_nothing_to_do() {
     let host = server.local_addr().to_string();
     let qr = server.begin_pairing(vec![host.clone()], Duration::from_secs(300));
     let pin = parse_fingerprint(&qr.fp).unwrap();
+    let mut paired = server.paired_devices();
+    for host in server.lan_hosts() {
+        let addr: std::net::SocketAddr = host.parse().unwrap();
+        assert!(!addr.ip().is_loopback() && addr.port() == server.local_addr().port());
+    }
 
     // Pair.
     let phone = ClientIdentity::generate("Test iPhone").unwrap();
@@ -138,6 +143,14 @@ async fn pair_sync_commit_then_nothing_to_do() {
         platform: "ios".into(),
     };
     client.pair(&pair).await.unwrap();
+    let announced = tokio::time::timeout(Duration::from_secs(5), paired.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (announced.id, announced.name.as_str()),
+        (device, "Test iPhone")
+    );
     // Tokens are single use.
     assert_eq!(
         status_of(client.pair(&pair).await.unwrap_err()),

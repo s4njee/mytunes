@@ -184,12 +184,17 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             subscribe_scan,
             subscribe_sync,
             sync::sync_status_get,
-            sync::sync_set_enabled
+            sync::sync_set_enabled,
+            sync::sync_pair_begin,
+            sync::sync_pair_cancel,
+            sync::sync_devices_list,
+            sync::sync_device_forget
         ])
         .events(collect_events![
             LibraryChanged,
             DeviceOnline,
-            ToggleColumnBrowser
+            ToggleColumnBrowser,
+            sync::DevicePaired
         ])
 }
 

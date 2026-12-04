@@ -2,6 +2,7 @@ import { createSignal, For, Show } from "solid-js";
 import type {
   BrowserOption,
   ImportSettings,
+  PairedDevice_Serialize,
   ScanProgress,
   SyncStatus_Serialize,
   WindowTheme,
@@ -23,6 +24,8 @@ export type { Track } from "./VirtualTable";
 export interface SourceGroup {
   label: string;
   sources: readonly { name: string; icon: IconName; eject?: boolean }[];
+  /** An optional command shown after the group's sources, such as "Pair a Phone…". */
+  action?: { label: string; icon: IconName; run: () => void };
 }
 
 export type Theme = "light" | "dark";
@@ -45,6 +48,8 @@ interface WindowProps extends TrackTableProps {
   importSettings?: ImportSettings;
   syncStatus?: SyncStatus_Serialize;
   onSyncEnabled?: (enabled: boolean) => void;
+  devices?: readonly PairedDevice_Serialize[];
+  onForgetDevice?: (id: string) => void;
   preferenceBusy?: boolean;
   preferenceError?: string;
   onAddFolder?: () => void;
@@ -233,12 +238,6 @@ function Toolbar(props: WindowProps) {
 function SourceList(props: WindowProps) {
   return (
     <aside class="library-sidebar" aria-label="Library sidebar">
-      <div class="library-name">
-        <span class="library-mark">
-          <Icon name="music" />
-        </span>
-        MyTunes
-      </div>
       <nav class="source-navigation" aria-label="Sources">
         <For each={props.sources}>
           {(group) => (
@@ -269,6 +268,19 @@ function SourceList(props: WindowProps) {
                     </li>
                   )}
                 </For>
+                <Show when={group.action}>
+                  {(action) => (
+                    <li class="source-item">
+                      <button
+                        type="button"
+                        class="source-button source-action"
+                        onClick={() => action().run()}
+                      >
+                        <Icon name={action().icon} /> <span>{action().label}</span>
+                      </button>
+                    </li>
+                  )}
+                </Show>
               </ul>
             </section>
           )}
@@ -439,11 +451,60 @@ function StatusBar(props: WindowProps) {
               <p class="sync-state" aria-live="polite">
                 {syncStateText(props.syncStatus)}
               </p>
+              <PairedDevices devices={props.devices ?? []} onForget={props.onForgetDevice} />
             </fieldset>
           </Show>
         </div>
       </details>
     </footer>
+  );
+}
+
+/** Paired phones with a two-step Forget, so one stray click can't unpair a phone. */
+function PairedDevices(props: {
+  devices: readonly PairedDevice_Serialize[];
+  onForget?: (id: string) => void;
+}) {
+  const [confirming, setConfirming] = createSignal<string>();
+  return (
+    <Show when={props.devices.length > 0}>
+      <span class="paired-devices-label">Paired phones</span>
+      <ul class="paired-devices" aria-label="Paired phones">
+        <For each={props.devices}>
+          {(device) => (
+            <li>
+              <span>{device.name}</span>
+              <Show
+                when={confirming() === device.id}
+                fallback={
+                  <button
+                    type="button"
+                    aria-label={`Forget ${device.name}`}
+                    onClick={() => setConfirming(device.id)}
+                  >
+                    Forget
+                  </button>
+                }
+              >
+                <button
+                  type="button"
+                  aria-label={`Confirm forgetting ${device.name}`}
+                  onClick={() => {
+                    setConfirming(undefined);
+                    props.onForget?.(device.id);
+                  }}
+                >
+                  Confirm Forget
+                </button>
+                <button type="button" onClick={() => setConfirming(undefined)}>
+                  Keep
+                </button>
+              </Show>
+            </li>
+          )}
+        </For>
+      </ul>
+    </Show>
   );
 }
 

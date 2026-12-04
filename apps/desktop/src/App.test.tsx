@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import type { Channel } from "@tauri-apps/api/core";
+import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, expect, test } from "vitest";
 import { App } from "./App";
@@ -24,6 +25,7 @@ test("the LCD shows import progress and the library keeps the duplicate notice",
       if (command === "import_settings_get") return { copy_files: false, watched_folders: [] };
       if (command === "sync_status_get")
         return { enabled: false, running: false, port: null, error: null };
+      if (command === "sync_devices_list") return [];
       if (command === "subscribe_player") return null;
       if (command === "browser_facets") return { genres: [], artists: [], albums: [] };
       if (command === "window_settings_get") return {};
@@ -59,6 +61,7 @@ test("browser selections compose with debounced search and the search shortcuts"
       if (command === "import_settings_get") return { copy_files: false, watched_folders: [] };
       if (command === "sync_status_get")
         return { enabled: false, running: false, port: null, error: null };
+      if (command === "sync_devices_list") return [];
       if (command === "subscribe_player" || command === "subscribe_scan") return null;
       if (command === "view_open") {
         specs.push((args as { spec: ViewSpec_Deserialize }).spec);
@@ -122,6 +125,7 @@ test("the desktop renders saved settings and updates the backend when appearance
       if (command === "import_settings_get") return { copy_files: false, watched_folders: [] };
       if (command === "sync_status_get")
         return { enabled: false, running: false, port: null, error: null };
+      if (command === "sync_devices_list") return [];
       if (command === "subscribe_player") return null;
       if (command === "browser_facets") return { genres: [], artists: [], albums: [] };
       if (command === "subscribe_scan") return null;
@@ -167,6 +171,7 @@ test("the footer displays view totals and replaces them with multi-selection tot
       if (command === "import_settings_get") return { copy_files: false, watched_folders: [] };
       if (command === "sync_status_get")
         return { enabled: false, running: false, port: null, error: null };
+      if (command === "sync_devices_list") return [];
       if (command === "subscribe_player" || command === "subscribe_scan") return null;
       if (command === "view_open") {
         return {
@@ -214,6 +219,7 @@ test("Allow Wi-Fi sync saves the preference and shows that the server is listeni
       if (command === "import_settings_get") return { copy_files: false, watched_folders: [] };
       if (command === "sync_status_get")
         return { enabled: false, running: false, port: null, error: null };
+      if (command === "sync_devices_list") return [];
       if (command === "sync_set_enabled") {
         calls.push(args);
         return { enabled: true, running: true, port: 47123, error: null };
@@ -229,6 +235,8 @@ test("Allow Wi-Fi sync saves the preference and shows that the server is listeni
   );
 
   render(() => <App />);
+  // Let startup finish before the test ends, so cleanup doesn't race it.
+  await waitFor(() => expect(screen.getByRole("status").textContent).toBe("0 songs, 0 min, 0 B"));
   const toggle = await screen.findByRole("checkbox", { name: "Allow Wi-Fi sync" });
   await waitFor(() => expect((toggle as HTMLInputElement).disabled).toBe(false));
   expect((toggle as HTMLInputElement).checked).toBe(false);
@@ -238,4 +246,72 @@ test("Allow Wi-Fi sync saves the preference and shows that the server is listeni
   await waitFor(() => expect(calls).toEqual([{ enabled: true }]));
   expect(await screen.findByText("Paired phones can sync over Wi-Fi (port 47123).")).toBeDefined();
   expect((toggle as HTMLInputElement).checked).toBe(true);
+});
+
+test("pairing a phone shows the code, announces the phone, and Forget removes it", async () => {
+  const calls: { command: string; args: unknown }[] = [];
+  let paired = false;
+  mockIPC(
+    (command, args) => {
+      calls.push({ command, args });
+      if (command === "window_settings_get") return {};
+      if (command === "import_settings_get") return { copy_files: false, watched_folders: [] };
+      if (command === "sync_status_get")
+        return { enabled: true, running: true, port: 47123, error: null };
+      if (command === "sync_devices_list")
+        return paired
+          ? [
+              {
+                id: "phone-1",
+                name: "Kitchen iPhone",
+                model: null,
+                platform: "ios",
+                paired_at: 1,
+                last_sync_at: null,
+              },
+            ]
+          : [];
+      if (command === "sync_pair_begin")
+        return {
+          qr_svg: '<svg xmlns="http://www.w3.org/2000/svg"></svg>',
+          hosts: ["192.168.50.10:47123"],
+          expires_at: Date.now() + 300_000,
+          server_name: "Test PC",
+        };
+      if (command === "sync_pair_cancel") return null;
+      if (command === "sync_device_forget") {
+        paired = false;
+        return true;
+      }
+      if (command === "subscribe_player" || command === "subscribe_scan") return null;
+      if (command === "browser_facets") return { genres: [], artists: [], albums: [] };
+      if (command === "view_open")
+        return { view_id: "1", count: 0, revision: 0, totals: emptyTotals };
+      if (command === "view_rows") return [];
+      throw new Error(`unexpected command ${command}`);
+    },
+    { shouldMockEvents: true },
+  );
+
+  render(() => <App />);
+  // Startup registers the event listeners before loading the first view.
+  await waitFor(() => expect(screen.getByRole("status").textContent).toBe("0 songs, 0 min, 0 B"));
+  fireEvent.click(await screen.findByRole("button", { name: "Pair a Phone…" }));
+  expect(await screen.findByRole("img", { name: "Pairing code for Test PC" })).toBeDefined();
+  expect(screen.getByText(/Code expires in [45]:\d\d/)).toBeDefined();
+  expect(screen.getByText(/192\.168\.50\.10:47123/)).toBeDefined();
+
+  paired = true;
+  await emit("device-paired", { id: "phone-1", name: "Kitchen iPhone" });
+  expect(await screen.findByText("Paired with Kitchen iPhone.")).toBeDefined();
+  await waitFor(() => expect(screen.getByRole("button", { name: "Kitchen iPhone" })).toBeDefined());
+  fireEvent.click(screen.getByRole("button", { name: "Done" }));
+  expect(calls.some((c) => c.command === "sync_pair_cancel")).toBe(false);
+
+  fireEvent.click(screen.getByRole("button", { name: "Forget Kitchen iPhone" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Confirm forgetting Kitchen iPhone" }));
+  await waitFor(() =>
+    expect(calls.find((c) => c.command === "sync_device_forget")?.args).toEqual({ id: "phone-1" }),
+  );
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Kitchen iPhone" })).toBeNull());
 });

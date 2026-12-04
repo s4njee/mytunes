@@ -573,6 +573,49 @@ impl DesktopLibrary {
         crate::settings::save(&self.state()?.db, crate::sync::KEY, value)
     }
 
+    /// Phones paired with this library, most recently paired first.
+    ///
+    /// # Errors
+    /// Returns an error when the library cannot be read.
+    pub fn paired_devices(&self) -> Result<Vec<crate::sync::PairedDevice>, AppError> {
+        let state = self.state()?;
+        let mut statement = state
+            .db
+            .prepare(
+                "SELECT id, name, model, platform, paired_at, last_sync_at FROM devices
+                 ORDER BY paired_at DESC, name",
+            )
+            .map_err(|_| AppError::Library)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(crate::sync::PairedDevice {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    model: row.get(2)?,
+                    platform: row.get(3)?,
+                    paired_at: row.get(4)?,
+                    last_sync_at: row.get(5)?,
+                })
+            })
+            .map_err(|_| AppError::Library)?;
+        rows.collect::<Result<_, _>>()
+            .map_err(|_| AppError::Library)
+    }
+
+    /// Forgets a paired phone: its certificate stops working immediately and
+    /// its synced-track records are removed. Returns whether it existed.
+    ///
+    /// # Errors
+    /// Returns an error when the library cannot be written.
+    pub fn forget_device(&self, id: &str) -> Result<bool, AppError> {
+        let state = self.state()?;
+        let removed = state
+            .db
+            .execute("DELETE FROM devices WHERE id = ?1", [id])
+            .map_err(|_| AppError::Library)?;
+        Ok(removed > 0)
+    }
+
     /// Read an artwork JPEG by content digest and size.
     ///
     /// # Errors
@@ -631,6 +674,39 @@ mod tests {
             )
             .expect("seed test library");
         (dir, library)
+    }
+
+    #[test]
+    fn paired_devices_list_and_forget_cascades() {
+        let (_dir, library) = library_with_tracks();
+        library
+            .state()
+            .expect("lock test library")
+            .db
+            .execute_batch(
+                "INSERT INTO devices (id, name, model, platform, cert_fingerprint, paired_at, sync_mode)
+                 VALUES ('phone', 'iPhone', 'iPhone14,2', 'ios', X'01', 10, 'all'),
+                        ('tablet', 'Tab', NULL, 'android', X'02', 20, 'all');
+                 INSERT INTO device_tracks (device_id, track_id, file_rev, synced_at)
+                 VALUES ('phone', 'a', 1, 11), ('tablet', 'b', 1, 21);",
+            )
+            .expect("seed devices");
+        let names: Vec<_> = library
+            .paired_devices()
+            .expect("list devices")
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        assert_eq!(names, vec!["Tab", "iPhone"]);
+        assert!(library.forget_device("phone").expect("forget"));
+        assert!(!library.forget_device("phone").expect("forget again"));
+        let remaining: i64 = library
+            .state()
+            .expect("lock test library")
+            .db
+            .query_row("SELECT count(*) FROM device_tracks", [], |r| r.get(0))
+            .expect("count device tracks");
+        assert_eq!(remaining, 1);
     }
 
     fn track_ids(rows: Vec<TrackRow>) -> Vec<String> {

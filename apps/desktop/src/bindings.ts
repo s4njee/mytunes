@@ -54,11 +54,24 @@ export const commands = {
 	syncStatusGet: (options?: InvokeOptions) => typedError<SyncStatus_Serialize, AppError>(__TAURI_INVOKE("sync_status_get", undefined, options)),
 	/**  Saves the "Allow Wi-Fi sync" preference, then starts or stops the server. */
 	syncSetEnabled: (enabled: boolean, options?: InvokeOptions) => typedError<SyncStatus_Serialize, AppError>(__TAURI_INVOKE("sync_set_enabled", { enabled }, options)),
+	/**
+	 *  Turns Wi-Fi sync on (pairing needs the server) and opens a five-minute
+	 *  pairing window. Returns `None` if the server couldn't start; the status
+	 *  from `sync_status_get` then explains why.
+	 */
+	syncPairBegin: (options?: InvokeOptions) => typedError<PairingSheet | null, AppError>(__TAURI_INVOKE("sync_pair_begin", undefined, options)),
+	/**  Closes the pairing window. */
+	syncPairCancel: (options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("sync_pair_cancel", undefined, options)),
+	/**  Lists paired phones. */
+	syncDevicesList: (options?: InvokeOptions) => typedError<PairedDevice_Serialize[], AppError>(__TAURI_INVOKE("sync_devices_list", undefined, options)),
+	/**  Forgets a paired phone. Its next request is refused (E8.S3 AC4). */
+	syncDeviceForget: (id: string, options?: InvokeOptions) => typedError<boolean, AppError>(__TAURI_INVOKE("sync_device_forget", { id }, options)),
 };
 
 /** Events */
 export const events = {
 	deviceOnline: makeEvent<DeviceOnline, DeviceOnline>("device-online"),
+	devicePaired: makeEvent<DevicePaired, DevicePaired>("device-paired"),
 	libraryChanged: makeEvent<LibraryChanged, LibraryChanged>("library-changed"),
 	toggleColumnBrowser: makeEvent<ToggleColumnBrowser, ToggleColumnBrowser>("toggle-column-browser"),
 };
@@ -130,6 +143,14 @@ export type DeviceOnline = {
 	id: string,
 };
 
+/**  A phone finished pairing while the pairing sheet was open. */
+export type DevicePaired = {
+	/**  The new device's id. */
+	id: string,
+	/**  The name the owner gave the phone. */
+	name: string,
+};
+
 /**  Preferences shared by manual imports and watched folders. */
 export type ImportSettings = ImportSettings_Serialize | ImportSettings_Deserialize;
 
@@ -165,6 +186,53 @@ export type OpenedView = {
 	totals: ViewTotals,
 	/**  Current library generation. */
 	revision: number,
+};
+
+/**  A phone paired with this library. */
+export type PairedDevice = PairedDevice_Serialize | PairedDevice_Deserialize;
+
+/**  A phone paired with this library. */
+export type PairedDevice_Deserialize = {
+	/**  Device id chosen by the phone. */
+	id: string,
+	/**  Name the owner gave the phone. */
+	name: string,
+	/**  Hardware model, if reported. */
+	model?: string | null,
+	/**  `ios` or `android`. */
+	platform: string,
+	/**  When the phone paired, ms since the Unix epoch. */
+	paired_at: number,
+	/**  When the last sync finished, ms since the Unix epoch. */
+	last_sync_at?: number | null,
+};
+
+/**  A phone paired with this library. */
+export type PairedDevice_Serialize = {
+	/**  Device id chosen by the phone. */
+	id: string,
+	/**  Name the owner gave the phone. */
+	name: string,
+	/**  Hardware model, if reported. */
+	model: string | null,
+	/**  `ios` or `android`. */
+	platform: string,
+	/**  When the phone paired, ms since the Unix epoch. */
+	paired_at: number,
+	/**  When the last sync finished, ms since the Unix epoch. */
+	last_sync_at: number | null,
+};
+
+/**  What the pairing sheet shows. */
+export type PairingSheet = {
+	/**  The QR code as an SVG document. */
+	qr_svg: string,
+	/**  `ip:port` addresses the phone will try, most likely first. */
+	hosts: string[],
+	/**  When the code stops working, ms since the Unix epoch. */
+	expires_at: number,
+	/**  The computer's name, as phones will show it. */
+	server_name: string,
 };
 
 /**  Transport actions shared by the window and system media controls. */

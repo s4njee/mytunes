@@ -13,3 +13,22 @@ pub struct SyncSettings {
     /// Run the sync server. Off until the owner enables it or pairs a phone.
     pub enabled: bool,
 }
+
+/// A phone paired with this library.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Type)]
+pub struct PairedDevice {
+    /// Device id chosen by the phone.
+    pub id: String,
+    /// Name the owner gave the phone.
+    pub name: String,
+    /// Hardware model, if reported.
+    pub model: Option<String>,
+    /// `ios` or `android`.
+    pub platform: String,
+    /// When the phone paired, ms since the Unix epoch.
+    #[specta(type = specta_typescript::Number)]
+    pub paired_at: i64,
+    /// When the last sync finished, ms since the Unix epoch.
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub last_sync_at: Option<i64>,
+}

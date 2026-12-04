@@ -3265,6 +3265,7 @@ dependencies = [
 name = "mt-sync-proto"
 version = "0.0.1"
 dependencies = [
+ "data-encoding",
  "proptest",
  "serde",
  "serde_json",
@@ -3281,6 +3282,7 @@ dependencies = [
  "data-encoding",
  "hyper",
  "hyper-util",
+ "if-addrs",
  "mdns-sd",
  "mt-db",
  "mt-sync-proto",
@@ -3357,6 +3359,7 @@ dependencies = [
  "mt-sync-server",
  "mt-types",
  "notify",
+ "qrcode",
  "serde",
  "serde_json",
  "souvlaki",
@@ -4272,6 +4275,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
+name = "qrcode"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ace1a365f55004297f2cf24acfd96d02966246ca423385273b58a7dc873ee14d"
+
+[[package]]
 name = "quick-error"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4703,7 +4712,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -6,6 +6,8 @@ import {
   commands,
   events,
   type ImportSettings,
+  type PairedDevice_Serialize,
+  type PairingSheet as PairingSheetData,
   type PlayerAction,
   type PlayerEvent_Deserialize,
   type ScanUpdate,
@@ -20,9 +22,9 @@ import {
 import { type FacetLabel, facetLabels } from "./library/ColumnBrowser";
 import { artUrl, LIBRARY_PAGE_SIZE, type LibraryPages, openLibraryPages } from "./library/ipc";
 import { LibraryWindow, type SourceGroup, type Track } from "./library/LibraryWindow";
+import { PairingSheet } from "./library/PairingSheet";
 import { viewSummary } from "./library/viewSummary";
 
-const sources: SourceGroup[] = [{ label: "Library", sources: [{ name: "Music", icon: "music" }] }];
 type BrowseSelection = Record<FacetLabel, BrowserOption | null>;
 const emptyFacets: BrowserFacets = { genres: [], artists: [], albums: [] };
 
@@ -61,6 +63,19 @@ export function App() {
   const [search, setSearch] = createSignal("");
   const [importSettings, setImportSettings] = createSignal<ImportSettings>();
   const [syncStatus, setSyncStatus] = createSignal<SyncStatus_Serialize>();
+  const [devices, setDevices] = createSignal<PairedDevice_Serialize[]>([]);
+  // undefined: sheet closed; null: the server could not start.
+  const [pairing, setPairing] = createSignal<PairingSheetData | null>();
+  const [pairedName, setPairedName] = createSignal<string>();
+  const [pairingError, setPairingError] = createSignal<string>();
+  const sources = createMemo<SourceGroup[]>(() => [
+    { label: "Library", sources: [{ name: "Music", icon: "music" }] },
+    {
+      label: "Devices",
+      sources: devices().map((device) => ({ name: device.name, icon: "phone", eject: true })),
+      action: { label: "Pair a Phone…", icon: "add", run: () => void startPairing() },
+    },
+  ]);
   const [scan, setScan] = createSignal<ScanUpdate>();
   const [preferenceBusy, setPreferenceBusy] = createSignal(false);
   const [preferenceError, setPreferenceError] = createSignal("");
@@ -79,6 +94,7 @@ export function App() {
   let view: LibraryPages | undefined;
   let stopLibraryEvents: (() => void) | undefined;
   let stopBrowserEvents: (() => void) | undefined;
+  let stopPairEvents: (() => void) | undefined;
   let searchTimer: ReturnType<typeof setTimeout> | undefined;
   let committedSearch = "";
   let facetRequest = "";
@@ -303,6 +319,59 @@ export function App() {
     }
   }
 
+  async function refreshDevices() {
+    try {
+      const result = await commands.syncDevicesList();
+      if (!disposed && result.status === "ok") setDevices(result.data);
+    } catch {
+      // The Devices group stays as it was.
+    }
+  }
+
+  async function startPairing() {
+    setPairedName(undefined);
+    setPairingError(undefined);
+    try {
+      const result = await commands.syncPairBegin();
+      if (disposed) return;
+      if (result.status === "ok") {
+        if (!result.data) {
+          const status = await commands.syncStatusGet();
+          setPairingError(
+            status.status === "ok" && status.data.error
+              ? `Wi-Fi sync could not start: ${status.data.error}`
+              : undefined,
+          );
+        }
+        setPairing(result.data);
+        void updateSync(commands.syncStatusGet, "Could not read Wi-Fi sync preferences.");
+        void refreshDevices();
+      } else {
+        setPairingError("Could not start pairing.");
+        setPairing(null);
+      }
+    } catch {
+      setPairingError("Could not start pairing.");
+      setPairing(null);
+    }
+  }
+
+  function closePairing() {
+    if (!pairedName()) void commands.syncPairCancel().catch(() => undefined);
+    setPairing(undefined);
+    setPairedName(undefined);
+  }
+
+  async function forgetDevice(id: string) {
+    try {
+      const result = await commands.syncDeviceForget(id);
+      if (result.status === "error") setPreferenceError("Could not forget this phone.");
+    } catch {
+      setPreferenceError("Could not forget this phone.");
+    }
+    await refreshDevices();
+  }
+
   const scanProgress = () => {
     const update = scan();
     return update?.state === "scanning" ? update.progress : undefined;
@@ -398,6 +467,15 @@ export function App() {
           return;
         }
         stopBrowserEvents = stopBrowse;
+        const stopPaired = await events.devicePaired.listen((event) => {
+          setPairedName(event.payload.name);
+          void refreshDevices();
+        });
+        if (disposed) {
+          stopPaired();
+          return;
+        }
+        stopPairEvents = stopPaired;
         await loadView();
       };
       void initialize().catch(() => reportError("Could not open the music library."));
@@ -435,6 +513,7 @@ export function App() {
     view?.close();
     stopLibraryEvents?.();
     stopBrowserEvents?.();
+    stopPairEvents?.();
     clearTimeout(searchTimer);
     document.removeEventListener("keydown", searchShortcut);
   });
@@ -491,124 +570,135 @@ export function App() {
   };
 
   return (
-    <LibraryWindow
-      tracks={[]}
-      trackCount={openedView()?.count ?? 0}
-      trackViewId={openedView()?.view_id}
-      trackScrollKey={trackScrollKey()}
-      trackAt={(index) => displayRows()[index - visibleRows().offset]}
-      onTrackWindow={(first, end) => void loadVisible(first, end)}
-      onSelectionChange={(indexes) => void loadSelectionStats(indexes)}
-      onPlayIndex={playIndex}
-      onToggleTrackPlayback={togglePlaying}
-      onRevealTrack={(track) =>
-        void trackAction(
-          () => commands.trackReveal(track.id),
-          "Could not show this track in File Manager.",
-        )
-      }
-      onTrackChecked={(track, checked) =>
-        void trackAction(
-          () => commands.trackSetChecked(track.id, checked),
-          "Could not update sync selection.",
-        )
-      }
-      onRemoveTracks={(...selection) => void removeTracks(...selection)}
-      selectedId={selectedRow()?.id ?? ""}
-      sources={sources}
-      activeSource="Music"
-      facets={facetLabels.map((label, index) => ({
-        label,
-        values: [browser().genres, browser().artists, browser().albums][index] ?? [],
-        active: selection()[label],
-      }))}
-      onFacet={chooseFacet}
-      searchQuery={search()}
-      onSearch={(query) => {
-        setSearch(query);
-        clearTimeout(searchTimer);
-        searchTimer = setTimeout(() => applySearch(query), 80);
-      }}
-      onClearSearch={() => {
-        setSearch("");
-        clearTimeout(searchTimer);
-        applySearch("");
-      }}
-      track={nowPlaying()}
-      playing={player()?.state === "playing"}
-      position={Math.floor((player()?.position_ms ?? 0) / 1_000)}
-      onTogglePlaying={() => togglePlaying()}
-      onPrevious={player()?.track_id ? () => controlPlayer({ kind: "previous" }) : undefined}
-      onNext={player()?.track_id ? () => controlPlayer({ kind: "next" }) : undefined}
-      onPosition={(seconds) => controlPlayer({ kind: "seek", position_ms: seconds * 1_000 })}
-      volume={player()?.volume_percent ?? 65}
-      onVolume={(percent) => controlPlayer({ kind: "volume", percent })}
-      artwork={selectedArtwork()}
-      artworkTrack={artworkTrack()}
-      showArtwork={settings()?.artwork_visible ?? true}
-      showBrowser={settings()?.browser_visible ?? true}
-      theme={settings()?.theme ?? "system"}
-      showSystemTheme
-      scanProgress={scanProgress()}
-      importNotice={[scanNotice(), actionNotice()].filter(Boolean).join(" · ")}
-      importSettings={importSettings()}
-      syncStatus={syncStatus()}
-      onSyncEnabled={(enabled) =>
-        void updateSync(
-          () => commands.syncSetEnabled(enabled),
-          enabled ? "Could not turn on Wi-Fi sync." : "Could not turn off Wi-Fi sync.",
-        )
-      }
-      preferenceBusy={preferenceBusy()}
-      preferenceError={preferenceError()}
-      onAddFolder={() => {
-        void commands
-          .importChooseFolder()
-          .then((result) => {
-            if (result.status === "error") setScan({ state: "failed" });
-          })
-          .catch(() => setScan({ state: "failed" }));
-      }}
-      onCopyFiles={(copyFiles) =>
-        void updateImportSettings(
-          () => commands.importSetCopy(copyFiles),
-          "Could not save the copy preference.",
-        )
-      }
-      onWatchFolder={() =>
-        void updateImportSettings(commands.importAddWatch, "Could not watch this folder.")
-      }
-      onRemoveWatch={(path) =>
-        void updateImportSettings(
-          () => commands.importRemoveWatch(path),
-          "Could not remove this watched folder.",
-        )
-      }
-      sort={settings()?.sort}
-      columnPreferences={settings()?.columns}
-      sidebarWidth={settings()?.sidebar_width}
-      browserHeight={settings()?.browser_height}
-      onSidebarResize={(width) =>
-        updateSettings({ sidebar_width: Math.max(150, Math.min(400, width)) })
-      }
-      onBrowserResize={(height) =>
-        updateSettings({ browser_height: Math.max(96, Math.min(440, height)) })
-      }
-      onColumnResize={(column, width) =>
-        updateColumn(column, { width: Math.max(36, Math.min(800, width)) })
-      }
-      onColumnVisibility={(column, visible) => updateColumn(column, { visible })}
-      summary={summary()}
-      onSelect={(track) => setSelectedRow(visibleRows().rows.find((row) => row.id === track.id))}
-      onSort={(sort) => {
-        updateSettings({ sort });
-        void loadView(currentSpec(sort)).catch(() =>
-          reportError("Could not sort the music library."),
-        );
-      }}
-      onToggleArtwork={() => updateSettings({ artwork_visible: !settings()?.artwork_visible })}
-      onToggleBrowser={toggleBrowser}
-      onTheme={(theme) => updateSettings({ theme })}
-    />
+    <>
+      <LibraryWindow
+        tracks={[]}
+        trackCount={openedView()?.count ?? 0}
+        trackViewId={openedView()?.view_id}
+        trackScrollKey={trackScrollKey()}
+        trackAt={(index) => displayRows()[index - visibleRows().offset]}
+        onTrackWindow={(first, end) => void loadVisible(first, end)}
+        onSelectionChange={(indexes) => void loadSelectionStats(indexes)}
+        onPlayIndex={playIndex}
+        onToggleTrackPlayback={togglePlaying}
+        onRevealTrack={(track) =>
+          void trackAction(
+            () => commands.trackReveal(track.id),
+            "Could not show this track in File Manager.",
+          )
+        }
+        onTrackChecked={(track, checked) =>
+          void trackAction(
+            () => commands.trackSetChecked(track.id, checked),
+            "Could not update sync selection.",
+          )
+        }
+        onRemoveTracks={(...selection) => void removeTracks(...selection)}
+        selectedId={selectedRow()?.id ?? ""}
+        sources={sources()}
+        activeSource="Music"
+        facets={facetLabels.map((label, index) => ({
+          label,
+          values: [browser().genres, browser().artists, browser().albums][index] ?? [],
+          active: selection()[label],
+        }))}
+        onFacet={chooseFacet}
+        searchQuery={search()}
+        onSearch={(query) => {
+          setSearch(query);
+          clearTimeout(searchTimer);
+          searchTimer = setTimeout(() => applySearch(query), 80);
+        }}
+        onClearSearch={() => {
+          setSearch("");
+          clearTimeout(searchTimer);
+          applySearch("");
+        }}
+        track={nowPlaying()}
+        playing={player()?.state === "playing"}
+        position={Math.floor((player()?.position_ms ?? 0) / 1_000)}
+        onTogglePlaying={() => togglePlaying()}
+        onPrevious={player()?.track_id ? () => controlPlayer({ kind: "previous" }) : undefined}
+        onNext={player()?.track_id ? () => controlPlayer({ kind: "next" }) : undefined}
+        onPosition={(seconds) => controlPlayer({ kind: "seek", position_ms: seconds * 1_000 })}
+        volume={player()?.volume_percent ?? 65}
+        onVolume={(percent) => controlPlayer({ kind: "volume", percent })}
+        artwork={selectedArtwork()}
+        artworkTrack={artworkTrack()}
+        showArtwork={settings()?.artwork_visible ?? true}
+        showBrowser={settings()?.browser_visible ?? true}
+        theme={settings()?.theme ?? "system"}
+        showSystemTheme
+        scanProgress={scanProgress()}
+        importNotice={[scanNotice(), actionNotice()].filter(Boolean).join(" · ")}
+        importSettings={importSettings()}
+        syncStatus={syncStatus()}
+        devices={devices()}
+        onForgetDevice={(id) => void forgetDevice(id)}
+        onSyncEnabled={(enabled) =>
+          void updateSync(
+            () => commands.syncSetEnabled(enabled),
+            enabled ? "Could not turn on Wi-Fi sync." : "Could not turn off Wi-Fi sync.",
+          )
+        }
+        preferenceBusy={preferenceBusy()}
+        preferenceError={preferenceError()}
+        onAddFolder={() => {
+          void commands
+            .importChooseFolder()
+            .then((result) => {
+              if (result.status === "error") setScan({ state: "failed" });
+            })
+            .catch(() => setScan({ state: "failed" }));
+        }}
+        onCopyFiles={(copyFiles) =>
+          void updateImportSettings(
+            () => commands.importSetCopy(copyFiles),
+            "Could not save the copy preference.",
+          )
+        }
+        onWatchFolder={() =>
+          void updateImportSettings(commands.importAddWatch, "Could not watch this folder.")
+        }
+        onRemoveWatch={(path) =>
+          void updateImportSettings(
+            () => commands.importRemoveWatch(path),
+            "Could not remove this watched folder.",
+          )
+        }
+        sort={settings()?.sort}
+        columnPreferences={settings()?.columns}
+        sidebarWidth={settings()?.sidebar_width}
+        browserHeight={settings()?.browser_height}
+        onSidebarResize={(width) =>
+          updateSettings({ sidebar_width: Math.max(150, Math.min(400, width)) })
+        }
+        onBrowserResize={(height) =>
+          updateSettings({ browser_height: Math.max(96, Math.min(440, height)) })
+        }
+        onColumnResize={(column, width) =>
+          updateColumn(column, { width: Math.max(36, Math.min(800, width)) })
+        }
+        onColumnVisibility={(column, visible) => updateColumn(column, { visible })}
+        summary={summary()}
+        onSelect={(track) => setSelectedRow(visibleRows().rows.find((row) => row.id === track.id))}
+        onSort={(sort) => {
+          updateSettings({ sort });
+          void loadView(currentSpec(sort)).catch(() =>
+            reportError("Could not sort the music library."),
+          );
+        }}
+        onToggleArtwork={() => updateSettings({ artwork_visible: !settings()?.artwork_visible })}
+        onToggleBrowser={toggleBrowser}
+        onTheme={(theme) => updateSettings({ theme })}
+      />
+      <PairingSheet
+        sheet={pairing()}
+        pairedName={pairedName()}
+        error={pairingError()}
+        onNewCode={() => void startPairing()}
+        onClose={closePairing}
+      />
+    </>
   );
 }

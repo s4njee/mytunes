@@ -116,6 +116,8 @@
 }
 
 .transport-buttons .control {
+  min-inline-size: var(--mt-desktop-size-transport);
+  block-size: var(--mt-desktop-size-transport);
   padding: 0;
   border-radius: 50%;
 }
@@ -179,7 +181,7 @@
   gap: var(--mt-desktop-space-medium);
   block-size: var(--mt-desktop-size-lcd);
   min-inline-size: 0;
-  padding: var(--mt-desktop-space-small) var(--mt-desktop-space-medium);
+  padding: var(--mt-desktop-space-tight) var(--mt-desktop-space-medium);
   border: 1px solid var(--mt-desktop-control-edge);
   border-radius: var(--mt-desktop-radius-panel);
   color: var(--mt-desktop-lcd-text);
@@ -313,29 +315,10 @@
   display: flex;
   flex-direction: column;
   min-block-size: 0;
-  padding: var(--mt-desktop-space-gutter) var(--mt-desktop-space-medium);
+  padding: var(--mt-desktop-space-medium);
   border-inline-end: var(--rule);
   background: var(--mt-desktop-sidebar);
   overflow: auto;
-}
-
-.library-name {
-  display: flex;
-  align-items: center;
-  gap: var(--mt-desktop-space-small);
-  margin: 0 var(--mt-desktop-space-small) var(--mt-desktop-space-section);
-  font: var(--mt-desktop-type-title);
-}
-
-.library-mark {
-  display: grid;
-  place-items: center;
-  inline-size: var(--mt-desktop-size-item);
-  block-size: var(--mt-desktop-size-item);
-  border: 1px solid var(--mt-accent-hairline);
-  border-radius: var(--mt-desktop-radius-control);
-  background: var(--mt-desktop-soft-accent);
-  color: var(--mt-accent);
 }
 
 .source-group {
@@ -584,7 +567,10 @@
 }
 
 .track-menu,
-.remove-tracks {
+.remove-tracks,
+.pair-phone {
+  /* Dialogs and popovers don't inherit the window's type; set it explicitly. */
+  font: var(--mt-desktop-type-body);
   padding: var(--mt-desktop-space-small);
   border: var(--rule);
   border-radius: var(--mt-desktop-radius-panel);
@@ -603,6 +589,7 @@
 }
 
 .track-menu button {
+  font: inherit;
   padding: var(--mt-desktop-space-small);
   border: 0;
   background: transparent;
@@ -619,12 +606,14 @@
   inline-size: var(--mt-desktop-size-icon);
 }
 
-.remove-tracks {
+.remove-tracks,
+.pair-phone {
   max-inline-size: 28rem;
   padding: var(--mt-desktop-space-section);
 }
 
-.remove-tracks h2 {
+.remove-tracks h2,
+.pair-phone h2 {
   margin: 0;
   font: var(--mt-desktop-type-title);
 }
@@ -635,14 +624,17 @@
   gap: var(--mt-desktop-space-small);
 }
 
-.remove-tracks form {
+.remove-tracks form,
+.pair-phone form {
   display: flex;
   justify-content: flex-end;
   gap: var(--mt-desktop-space-small);
   margin-block-start: var(--mt-desktop-space-medium);
 }
 
-.remove-tracks :where(form) button {
+.remove-tracks :where(form) button,
+.pair-phone :where(form) button {
+  font: inherit;
   padding: var(--mt-desktop-space-small) var(--mt-desktop-space-medium);
   border: var(--rule);
   border-radius: var(--mt-desktop-radius-control);
@@ -814,6 +806,66 @@
   display: flex;
   align-items: center;
   gap: var(--mt-desktop-space-tight);
+}
+
+.pair-phone .pair-code {
+  display: block;
+  inline-size: 15rem;
+  block-size: 15rem;
+  margin: var(--mt-desktop-space-medium) auto;
+  /* QR codes need dark-on-light contrast whatever the theme. */
+  background: #ffffff;
+  image-rendering: pixelated;
+}
+
+.pair-phone .pair-countdown,
+.pair-phone .pair-hosts {
+  color: var(--mt-desktop-secondary);
+  text-align: center;
+}
+
+.sync-options {
+  display: grid;
+  gap: var(--mt-desktop-space-small);
+  inline-size: min(22rem, 45vw);
+  min-inline-size: 0;
+  margin: 0;
+  padding: var(--mt-desktop-space-small);
+  border: var(--rule);
+}
+
+.allow-sync {
+  display: flex;
+  align-items: center;
+  gap: var(--mt-desktop-space-tight);
+}
+
+.sync-state,
+.paired-devices-label {
+  margin: 0;
+  color: var(--mt-desktop-secondary);
+}
+
+.paired-devices {
+  display: grid;
+  max-block-size: 7rem;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  list-style: none;
+}
+
+.paired-devices li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--mt-desktop-space-tight);
+}
+
+.paired-devices li span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .watched-folders-label {

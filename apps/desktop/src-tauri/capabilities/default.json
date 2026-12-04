@@ -28,6 +28,10 @@
     "allow-subscribe-sync",
     "allow-sync-status-get",
     "allow-sync-set-enabled",
+    "allow-sync-pair-begin",
+    "allow-sync-pair-cancel",
+    "allow-sync-devices-list",
+    "allow-sync-device-forget",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]

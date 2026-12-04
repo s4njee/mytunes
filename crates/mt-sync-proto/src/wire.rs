@@ -38,6 +38,31 @@ pub struct PairingQr {
     pub exp: i64,
 }
 
+/// Prefix of the text inside the pairing QR code (format version 1).
+pub const PAIRING_QR_PREFIX: &str = "mytunes-pair:1:";
+
+impl PairingQr {
+    /// The text to encode in the QR code: `mytunes-pair:1:` then base64url JSON.
+    pub fn to_qr_text(&self) -> String {
+        let json = serde_json::to_vec(self).unwrap_or_default();
+        format!(
+            "{PAIRING_QR_PREFIX}{}",
+            data_encoding::BASE64URL_NOPAD.encode(&json)
+        )
+    }
+
+    /// Parses QR text produced by [`PairingQr::to_qr_text`]. Returns `None`
+    /// for anything else, including other apps' QR codes.
+    pub fn from_qr_text(text: &str) -> Option<Self> {
+        let encoded = text.trim().strip_prefix(PAIRING_QR_PREFIX)?;
+        let json = data_encoding::BASE64URL_NOPAD
+            .decode(encoded.as_bytes())
+            .ok()?;
+        let parsed: Self = serde_json::from_slice(&json).ok()?;
+        (parsed.v == 1 && parsed.fp.len() == 64).then_some(parsed)
+    }
+}
+
 /// `POST /v1/pair` request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairRequest {
@@ -221,6 +246,24 @@ impl From<crate::plan::SkipReason> for &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pairing_qr_text_round_trips_and_rejects_other_codes() {
+        let qr = PairingQr {
+            v: 1,
+            lib: Uuid::nil(),
+            name: "Sanjee's PC".into(),
+            hosts: vec!["192.168.50.10:47123".into()],
+            fp: "ab".repeat(32),
+            token: "TOKEN".into(),
+            exp: 1,
+        };
+        let text = qr.to_qr_text();
+        assert!(text.starts_with(PAIRING_QR_PREFIX));
+        assert_eq!(PairingQr::from_qr_text(&text), Some(qr));
+        assert_eq!(PairingQr::from_qr_text("https://example.com"), None);
+        assert_eq!(PairingQr::from_qr_text("mytunes-pair:1:%%%"), None);
+    }
 
     #[test]
     fn unknown_fields_are_ignored_and_options_omitted() {

@@ -6,11 +6,12 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use mt_app::library::{AppError, DesktopLibrary};
-use mt_app::sync::SyncSettings;
+use mt_app::sync::{PairedDevice, SyncSettings};
 use mt_sync_server::{ServerConfig, SyncServer};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::{State, async_runtime};
+use tauri::{AppHandle, State, async_runtime};
+use tauri_specta::Event;
 use tokio::sync::Mutex;
 
 /// What the preferences panel shows about sync.
@@ -26,12 +27,39 @@ pub struct SyncStatus {
     pub error: Option<String>,
 }
 
+/// A phone finished pairing while the pairing sheet was open.
+#[derive(Clone, Debug, Deserialize, Serialize, Type, tauri_specta::Event)]
+pub struct DevicePaired {
+    /// The new device's id.
+    pub id: String,
+    /// The name the owner gave the phone.
+    pub name: String,
+}
+
+/// What the pairing sheet shows.
+#[derive(Clone, Debug, Serialize, Type)]
+pub struct PairingSheet {
+    /// The QR code as an SVG document.
+    pub qr_svg: String,
+    /// `ip:port` addresses the phone will try, most likely first.
+    pub hosts: Vec<String>,
+    /// When the code stops working, ms since the Unix epoch.
+    #[specta(type = specta_typescript::Number)]
+    pub expires_at: i64,
+    /// The computer's name, as phones will show it.
+    pub server_name: String,
+}
+
+/// How long a pairing code stays valid (E8.S3 AC1).
+const PAIRING_WINDOW: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
 /// Owns the running server, if any.
 pub struct SyncService {
     library_db: PathBuf,
     identity_dir: PathBuf,
     server: Mutex<Option<SyncServer>>,
     last_error: std::sync::Mutex<Option<String>>,
+    pairing_watch: std::sync::Mutex<Option<async_runtime::JoinHandle<()>>>,
 }
 
 impl SyncService {
@@ -42,6 +70,7 @@ impl SyncService {
             identity_dir,
             server: Mutex::new(None),
             last_error: std::sync::Mutex::new(None),
+            pairing_watch: std::sync::Mutex::new(None),
         }
     }
 
@@ -93,11 +122,68 @@ impl SyncService {
         }
     }
 
+    /// Opens a pairing window and watches for the phone. The server must be running.
+    async fn begin_pairing(&self, app: AppHandle) -> Option<PairingSheet> {
+        let server = self.server.lock().await;
+        let server = server.as_ref()?;
+        let mut paired = server.paired_devices();
+        let hosts = server.lan_hosts();
+        let qr = server.begin_pairing(hosts.clone(), PAIRING_WINDOW);
+        let watch = async_runtime::spawn(async move {
+            if let Ok(Ok(device)) = tokio::time::timeout(PAIRING_WINDOW, paired.recv()).await {
+                let event = DevicePaired {
+                    id: device.id.to_string(),
+                    name: device.name,
+                };
+                if let Err(error) = event.emit(&app) {
+                    eprintln!("could not announce the paired phone: {error}");
+                }
+            }
+        });
+        if let Ok(mut slot) = self.pairing_watch.lock()
+            && let Some(previous) = slot.replace(watch)
+        {
+            previous.abort();
+        }
+        Some(PairingSheet {
+            qr_svg: render_qr(&qr.to_qr_text()),
+            hosts,
+            expires_at: qr.exp * 1_000,
+            server_name: qr.name,
+        })
+    }
+
+    /// Closes the pairing window, if open.
+    async fn cancel_pairing(&self) {
+        if let Some(server) = self.server.lock().await.as_ref() {
+            server.cancel_pairing();
+        }
+        if let Ok(mut slot) = self.pairing_watch.lock()
+            && let Some(watch) = slot.take()
+        {
+            watch.abort();
+        }
+    }
+
     /// Stops the server, if running (used on exit).
     pub async fn stop(&self) {
         if let Some(running) = self.server.lock().await.take() {
             running.stop().await;
         }
+    }
+}
+
+/// Renders QR text as a black-on-white SVG with the standard quiet zone.
+fn render_qr(text: &str) -> String {
+    match qrcode::QrCode::with_error_correction_level(text, qrcode::EcLevel::M) {
+        Ok(code) => code
+            .render::<qrcode::render::svg::Color<'_>>()
+            .min_dimensions(240, 240)
+            .quiet_zone(true)
+            .dark_color(qrcode::render::svg::Color("#000000"))
+            .light_color(qrcode::render::svg::Color("#ffffff"))
+            .build(),
+        Err(_) => String::new(),
     }
 }
 
@@ -144,4 +230,67 @@ pub async fn sync_set_enabled(
         .await
         .map_err(|_| AppError::Unavailable)??;
     Ok(service.apply(enabled).await)
+}
+
+/// Turns Wi-Fi sync on (pairing needs the server) and opens a five-minute
+/// pairing window. Returns `None` if the server couldn't start; the status
+/// from `sync_status_get` then explains why.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_pair_begin(
+    app: AppHandle,
+    library: State<'_, Arc<DesktopLibrary>>,
+    service: State<'_, SyncService>,
+) -> Result<Option<PairingSheet>, AppError> {
+    let library = library.inner().clone();
+    async_runtime::spawn_blocking(move || {
+        library.save_sync_settings(&SyncSettings { enabled: true })
+    })
+    .await
+    .map_err(|_| AppError::Unavailable)??;
+    service.apply(true).await;
+    Ok(service.begin_pairing(app).await)
+}
+
+/// Closes the pairing window.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_pair_cancel(service: State<'_, SyncService>) -> Result<(), AppError> {
+    service.cancel_pairing().await;
+    Ok(())
+}
+
+/// Lists paired phones.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_devices_list(
+    library: State<'_, Arc<DesktopLibrary>>,
+) -> Result<Vec<PairedDevice>, AppError> {
+    let library = library.inner().clone();
+    async_runtime::spawn_blocking(move || library.paired_devices())
+        .await
+        .map_err(|_| AppError::Unavailable)?
+}
+
+/// Forgets a paired phone. Its next request is refused (E8.S3 AC4).
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_device_forget(
+    id: String,
+    library: State<'_, Arc<DesktopLibrary>>,
+) -> Result<bool, AppError> {
+    let library = library.inner().clone();
+    async_runtime::spawn_blocking(move || library.forget_device(&id))
+        .await
+        .map_err(|_| AppError::Unavailable)?
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn pairing_qr_renders_as_svg() {
+        let svg = super::render_qr("mytunes-pair:1:eyJ2IjoxfQ");
+        assert!(svg.starts_with("<?xml") || svg.starts_with("<svg"));
+        assert!(svg.contains("</svg>") && svg.contains("#000000"));
+    }
 }

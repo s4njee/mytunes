@@ -164,6 +164,17 @@ impl SyncServer {
         }
     }
 
+    /// Notifies each phone that completes pairing (for the desktop's pairing sheet).
+    pub fn paired_devices(&self) -> tokio::sync::broadcast::Receiver<store::Device> {
+        self.state.paired.subscribe()
+    }
+
+    /// `ip:port` candidates for the pairing QR code: this machine's IPv4
+    /// addresses, private LAN ranges first, without loopback or link-local.
+    pub fn lan_hosts(&self) -> Vec<String> {
+        lan_hosts(self.local.port())
+    }
+
     /// Closes any open pairing window.
     pub fn cancel_pairing(&self) {
         self.state.cancel_pairing();
@@ -176,5 +187,60 @@ impl SyncServer {
         }
         let _ = self.shutdown.send(true);
         let _ = self.task.await;
+    }
+}
+
+/// This machine's usable IPv4 addresses with `port`, most likely LAN first:
+/// 192.168/16, then 10/8, then 172.16/12, then anything else. Loopback and
+/// link-local addresses are left out.
+pub fn lan_hosts(port: u16) -> Vec<String> {
+    let mut addresses: Vec<Ipv4Addr> = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|interface| !is_virtual_interface(&interface.name))
+        .filter_map(|interface| match interface.ip() {
+            IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_link_local() && !ip.is_unspecified() => {
+                Some(ip)
+            }
+            _ => None,
+        })
+        .collect();
+    let rank = |ip: &Ipv4Addr| match ip.octets() {
+        [192, 168, ..] => 0,
+        [10, ..] => 1,
+        [172, b, ..] if (16..32).contains(&b) => 2,
+        _ => 3,
+    };
+    addresses.sort_by_key(|ip| (rank(ip), *ip));
+    addresses.dedup();
+    addresses
+        .into_iter()
+        .take(MAX_PAIRING_HOSTS)
+        .map(|ip| format!("{ip}:{port}"))
+        .collect()
+}
+
+/// At most this many addresses go in the QR code; the first one usually works.
+const MAX_PAIRING_HOSTS: usize = 4;
+
+/// Container, VM and bridge interfaces a phone on the LAN can't reach.
+fn is_virtual_interface(name: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "docker", "br-", "veth", "virbr", "vboxnet", "vmnet", "podman", "cni", "flannel", "lxc",
+        "lxd", "incusbr", "waydroid",
+    ];
+    PREFIXES.iter().any(|prefix| name.starts_with(prefix))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn virtual_interfaces_are_skipped() {
+        for name in ["docker0", "br-1a2b3c", "veth12ab", "virbr0", "vboxnet0"] {
+            assert!(super::is_virtual_interface(name), "{name}");
+        }
+        for name in ["wlan0", "enp5s0", "eth0", "wlp3s0", "en0", "tailscale0"] {
+            assert!(!super::is_virtual_interface(name), "{name}");
+        }
     }
 }

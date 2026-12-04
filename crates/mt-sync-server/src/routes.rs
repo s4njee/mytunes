@@ -72,6 +72,7 @@ pub struct AppState {
     pairing: Mutex<Option<PairingToken>>,
     pair_attempts: Mutex<HashMap<IpAddr, VecDeque<Instant>>>,
     sessions: Mutex<HashMap<String, Session>>,
+    pub(crate) paired: tokio::sync::broadcast::Sender<Device>,
 }
 
 impl AppState {
@@ -83,6 +84,7 @@ impl AppState {
             pairing: Mutex::new(None),
             pair_attempts: Mutex::new(HashMap::new()),
             sessions: Mutex::new(HashMap::new()),
+            paired: tokio::sync::broadcast::channel(8).0,
         }
     }
 
@@ -242,8 +244,14 @@ async fn pair(
     if request.platform != "ios" && request.platform != "android" {
         return Err(ApiError(StatusCode::BAD_REQUEST, "unknown platform"));
     }
+    let paired = Device {
+        id: request.device_id,
+        name: request.device_name.clone(),
+    };
     let store = state.store.clone();
     blocking(move || Ok(store.register_device(&request, &fingerprint, now_ms())?)).await?;
+    // Nobody listening (no pairing sheet open) is fine.
+    let _ = state.paired.send(paired);
     Ok(Json(PairResponse {
         library_id: state.library_id,
         server_name: state.server_name.clone(),
