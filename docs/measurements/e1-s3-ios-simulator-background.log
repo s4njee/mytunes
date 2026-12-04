@@ -1,0 +1,32 @@
+E1.S3 Found MyTunes Sync Spike 43119 at 192.168.1.99:43119
+E1.S3 Received 8000000 / 200000000 bytes (42.33 MB/s, 189 ms active)
+E1.S3 Received 16000000 / 200000000 bytes (45.07 MB/s, 355 ms active)
+E1.S3 Received 24000000 / 200000000 bytes (46.97 MB/s, 511 ms active)
+E1.S3 Backgrounded at 24000000 bytes
+E1.S3 Backgrounded at 24000000 bytes
+E1.S3 Backgrounded at 24000000 bytes
+E1.S3 Backgrounded at 24000000 bytes
+E1.S3 Backgrounded at 24000000 bytes
+E1.S3 Received 32000000 / 200000000 bytes (51.04 MB/s, 627 ms active)
+E1.S3 Received 40000000 / 200000000 bytes (52.49 MB/s, 762 ms active)
+E1.S3 Received 48000000 / 200000000 bytes (51.95 MB/s, 924 ms active)
+E1.S3 Received 56000000 / 200000000 bytes (51.24 MB/s, 1093 ms active)
+E1.S3 Received 64000000 / 200000000 bytes (50.83 MB/s, 1259 ms active)
+E1.S3 Received 72000000 / 200000000 bytes (49.86 MB/s, 1444 ms active)
+E1.S3 Received 80000000 / 200000000 bytes (48.66 MB/s, 1644 ms active)
+E1.S3 Received 88000000 / 200000000 bytes (47.90 MB/s, 1837 ms active)
+E1.S3 Received 96000000 / 200000000 bytes (48.17 MB/s, 1993 ms active)
+E1.S3 Received 104000000 / 200000000 bytes (47.38 MB/s, 2195 ms active)
+E1.S3 Received 112000000 / 200000000 bytes (47.80 MB/s, 2343 ms active)
+E1.S3 Received 120000000 / 200000000 bytes (47.41 MB/s, 2531 ms active)
+E1.S3 Received 128000000 / 200000000 bytes (48.07 MB/s, 2663 ms active)
+E1.S3 Received 136000000 / 200000000 bytes (48.28 MB/s, 2817 ms active)
+E1.S3 Received 144000000 / 200000000 bytes (48.05 MB/s, 2997 ms active)
+E1.S3 Received 152000000 / 200000000 bytes (48.91 MB/s, 3108 ms active)
+E1.S3 Received 160000000 / 200000000 bytes (47.72 MB/s, 3353 ms active)
+E1.S3 Received 168000000 / 200000000 bytes (48.11 MB/s, 3492 ms active)
+E1.S3 Received 176000000 / 200000000 bytes (47.38 MB/s, 3715 ms active)
+E1.S3 Received 184000000 / 200000000 bytes (47.71 MB/s, 3857 ms active)
+E1.S3 Received 192000000 / 200000000 bytes (47.54 MB/s, 4039 ms active)
+E1.S3 Verified 200000000 / 200000000 bytes (27.97 MB/s, 7150 ms active)
+00:34 +1: All tests passed!

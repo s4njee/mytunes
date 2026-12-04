@@ -1,0 +1,12 @@
+{"observed_utc": "2026-11-19T12:11:49.059074+00:00", "action": "locked-playback", "state": "PLAYING", "position_ms": 467626}
+{"observed_utc": "2026-11-19T12:12:41.851232+00:00", "action": "pause", "state": "PAUSED", "position_ms": 510549}
+{"observed_utc": "2026-11-19T12:12:59.984068+00:00", "action": "pause-held", "state": "PAUSED", "position_ms": 510549}
+{"observed_utc": "2026-11-19T12:13:08.563183+00:00", "action": "resume", "state": "PLAYING", "position_ms": 518911}
+{"observed_utc": "2026-11-19T12:13:15.575783+00:00", "action": "next", "state": "PLAYING", "position_ms": 2999}
+{"observed_utc": "2026-11-19T12:13:51.751797+00:00", "action": "stopped", "state": "NONE", "position_ms": 0}
+{"observed_utc": "2026-11-19T12:15:14.744410+00:00", "action": "actual-timer-ringing", "state": "PAUSED", "position_ms": 5546}
+{"observed_utc": "2026-11-19T12:15:23.999074+00:00", "action": "timer-dismissal-requested", "state": "PAUSED", "position_ms": 5546}
+{"observed_utc": "2026-11-19T12:16:50.977324+00:00", "action": "lock-rerun-check", "state": "PLAYING", "position_ms": 22143}
+{"observed_utc": "2026-11-19T12:19:14.395230+00:00", "action": "restart-keepawake-disabled", "state": "PLAYING", "position_ms": 165712}
+{"observed_utc": "2026-11-19T12:25:55.410425+00:00", "action": "end-partial-lock-run", "state": "PLAYING", "position_ms": 566613}
+{"observed_utc": "2026-11-19T12:26:28.744824+00:00", "action": "stopped-after-validation", "state": "NONE", "position_ms": 566613}
