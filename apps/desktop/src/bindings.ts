@@ -50,6 +50,10 @@ export const commands = {
 	subscribeScan: (channel: Channel<ScanUpdate>, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("subscribe_scan", { channel }, options)),
 	/**  Subscribe to device sync progress. */
 	subscribeSync: (channel: Channel<SyncProgress>, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("subscribe_sync", { channel }, options)),
+	/**  Reads the sync preference and server state. */
+	syncStatusGet: (options?: InvokeOptions) => typedError<SyncStatus_Serialize, AppError>(__TAURI_INVOKE("sync_status_get", undefined, options)),
+	/**  Saves the "Allow Wi-Fi sync" preference, then starts or stops the server. */
+	syncSetEnabled: (enabled: boolean, options?: InvokeOptions) => typedError<SyncStatus_Serialize, AppError>(__TAURI_INVOKE("sync_set_enabled", { enabled }, options)),
 };
 
 /** Events */
@@ -295,6 +299,33 @@ export type SyncProgress = {
 	bytes_sent: number,
 	/**  Bytes expected for the session. */
 	bytes_total: number,
+};
+
+/**  What the preferences panel shows about sync. */
+export type SyncStatus = SyncStatus_Serialize | SyncStatus_Deserialize;
+
+/**  What the preferences panel shows about sync. */
+export type SyncStatus_Deserialize = {
+	/**  The owner allows Wi-Fi sync. */
+	enabled: boolean,
+	/**  The server is listening. */
+	running: boolean,
+	/**  The TCP port, while running. */
+	port?: number | null,
+	/**  Why the server isn't running although it's enabled. */
+	error?: string | null,
+};
+
+/**  What the preferences panel shows about sync. */
+export type SyncStatus_Serialize = {
+	/**  The owner allows Wi-Fi sync. */
+	enabled: boolean,
+	/**  The server is listening. */
+	running: boolean,
+	/**  The TCP port, while running. */
+	port: number | null,
+	/**  Why the server isn't running although it's enabled. */
+	error: string | null,
 };
 
 /**  Requested by the native View menu. */

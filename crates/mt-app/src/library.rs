@@ -557,6 +557,22 @@ impl DesktopLibrary {
         window::save(&self.state()?.db, settings)
     }
 
+    /// Read the saved Wi-Fi sync preferences.
+    ///
+    /// # Errors
+    /// Returns an error when the library cannot read its settings.
+    pub fn sync_settings(&self) -> Result<crate::sync::SyncSettings, AppError> {
+        crate::settings::load(&self.state()?.db, crate::sync::KEY)
+    }
+
+    /// Persist Wi-Fi sync preferences.
+    ///
+    /// # Errors
+    /// Returns an error when the library cannot save its settings.
+    pub fn save_sync_settings(&self, value: &crate::sync::SyncSettings) -> Result<(), AppError> {
+        crate::settings::save(&self.state()?.db, crate::sync::KEY, value)
+    }
+
     /// Read an artwork JPEG by content digest and size.
     ///
     /// # Errors

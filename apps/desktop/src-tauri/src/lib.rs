@@ -8,6 +8,7 @@ pub mod events;
 mod import;
 mod media;
 mod playback;
+mod sync;
 mod tracks;
 
 use std::sync::Arc;
@@ -181,7 +182,9 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             tracks::tracks_remove,
             subscribe_player,
             subscribe_scan,
-            subscribe_sync
+            subscribe_sync,
+            sync::sync_status_get,
+            sync::sync_set_enabled
         ])
         .events(collect_events![
             LibraryChanged,
@@ -323,6 +326,25 @@ pub fn run() {
                 &db_path,
                 music.join("MyTunes Media"),
             )?);
+            let sync_service = sync::SyncService::new(db_path.clone(), data.join("sync"));
+            app.manage(sync_service);
+            {
+                let handle = app.handle().clone();
+                let library = handle.state::<Arc<DesktopLibrary>>().inner().clone();
+                async_runtime::spawn(async move {
+                    let enabled = async_runtime::spawn_blocking(move || library.sync_settings())
+                        .await
+                        .ok()
+                        .and_then(Result::ok)
+                        .is_some_and(|settings| settings.enabled);
+                    if enabled {
+                        let status = handle.state::<sync::SyncService>().apply(true).await;
+                        if let Some(error) = status.error {
+                            eprintln!("could not start Wi-Fi sync: {error}");
+                        }
+                    }
+                });
+            }
             builder.mount_events(app);
             let window = app
                 .config()
@@ -368,6 +390,9 @@ pub fn run() {
         Ok(app) => app.run(|handle, event| {
             if let RunEvent::Exit = event {
                 handle.state::<ImportService>().stop();
+                if let Some(service) = handle.try_state::<sync::SyncService>() {
+                    async_runtime::block_on(service.stop());
+                }
                 let library = handle.state::<Arc<DesktopLibrary>>();
                 if let Err(error) = handle.state::<DesktopPlayer>().shutdown(&library) {
                     eprintln!("could not save the playback session: {error}");

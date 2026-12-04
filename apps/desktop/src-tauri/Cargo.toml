@@ -18,6 +18,7 @@ tauri-build = { version = "=2.7.5", features = [] }
 mt-app.workspace = true
 mt-audio.workspace = true
 mt-meta.workspace = true
+mt-sync-server.workspace = true
 mt-types.workspace = true
 notify = "=8.2.2"
 serde.workspace = true
@@ -30,6 +31,7 @@ tauri-plugin-opener = "=2.7.3"
 tauri-plugin-single-instance = "=2.5.5"
 tauri-plugin-window-state = "=2.5.0"
 tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
+tokio = { version = "1.54.1", features = ["sync"] }
 specta-typescript.workspace = true
 tempfile = "3"
 

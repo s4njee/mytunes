@@ -7,6 +7,7 @@ pub mod import;
 pub mod library;
 pub mod playback;
 mod settings;
+pub mod sync;
 pub mod window;
 
 pub use mt_db::ArtworkSize;

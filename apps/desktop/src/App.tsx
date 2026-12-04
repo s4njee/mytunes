@@ -10,6 +10,7 @@ import {
   type PlayerEvent_Deserialize,
   type ScanUpdate,
   type SelectionStats,
+  type SyncStatus_Serialize,
   type TrackColumn,
   type TrackRow_Serialize,
   type TrackSort,
@@ -59,6 +60,7 @@ export function App() {
   });
   const [search, setSearch] = createSignal("");
   const [importSettings, setImportSettings] = createSignal<ImportSettings>();
+  const [syncStatus, setSyncStatus] = createSignal<SyncStatus_Serialize>();
   const [scan, setScan] = createSignal<ScanUpdate>();
   const [preferenceBusy, setPreferenceBusy] = createSignal(false);
   const [preferenceError, setPreferenceError] = createSignal("");
@@ -284,6 +286,23 @@ export function App() {
     }
   }
 
+  async function updateSync(
+    action: () => ReturnType<typeof commands.syncStatusGet>,
+    errorMessage: string,
+  ) {
+    setPreferenceBusy(true);
+    setPreferenceError("");
+    try {
+      const result = await action();
+      if (result.status === "ok") setSyncStatus(result.data);
+      else setPreferenceError(errorMessage);
+    } catch {
+      setPreferenceError(errorMessage);
+    } finally {
+      setPreferenceBusy(false);
+    }
+  }
+
   const scanProgress = () => {
     const update = scan();
     return update?.state === "scanning" ? update.progress : undefined;
@@ -357,6 +376,7 @@ export function App() {
           commands.importSettingsGet,
           "Could not read library preferences.",
         );
+        void updateSync(commands.syncStatusGet, "Could not read Wi-Fi sync preferences.");
         const loaded = await commands.windowSettingsGet();
         if (disposed) return;
         if (loaded.status === "error") {
@@ -532,6 +552,13 @@ export function App() {
       scanProgress={scanProgress()}
       importNotice={[scanNotice(), actionNotice()].filter(Boolean).join(" · ")}
       importSettings={importSettings()}
+      syncStatus={syncStatus()}
+      onSyncEnabled={(enabled) =>
+        void updateSync(
+          () => commands.syncSetEnabled(enabled),
+          enabled ? "Could not turn on Wi-Fi sync." : "Could not turn off Wi-Fi sync.",
+        )
+      }
       preferenceBusy={preferenceBusy()}
       preferenceError={preferenceError()}
       onAddFolder={() => {

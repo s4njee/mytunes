@@ -24,6 +24,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "subscribe_player",
         "subscribe_scan",
         "subscribe_sync",
+        "sync_status_get",
+        "sync_set_enabled",
     ]);
     let mut attributes = Attributes::new().app_manifest(manifest);
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")

@@ -22,6 +22,8 @@ test("the LCD shows import progress and the library keeps the duplicate notice",
         return null;
       }
       if (command === "import_settings_get") return { copy_files: false, watched_folders: [] };
+      if (command === "sync_status_get")
+        return { enabled: false, running: false, port: null, error: null };
       if (command === "subscribe_player") return null;
       if (command === "browser_facets") return { genres: [], artists: [], albums: [] };
       if (command === "window_settings_get") return {};
@@ -55,6 +57,8 @@ test("browser selections compose with debounced search and the search shortcuts"
     (command, args) => {
       if (command === "window_settings_get") return { browser_visible: true };
       if (command === "import_settings_get") return { copy_files: false, watched_folders: [] };
+      if (command === "sync_status_get")
+        return { enabled: false, running: false, port: null, error: null };
       if (command === "subscribe_player" || command === "subscribe_scan") return null;
       if (command === "view_open") {
         specs.push((args as { spec: ViewSpec_Deserialize }).spec);
@@ -116,6 +120,8 @@ test("the desktop renders saved settings and updates the backend when appearance
     (command, args) => {
       if (command === "window_settings_get") return settings;
       if (command === "import_settings_get") return { copy_files: false, watched_folders: [] };
+      if (command === "sync_status_get")
+        return { enabled: false, running: false, port: null, error: null };
       if (command === "subscribe_player") return null;
       if (command === "browser_facets") return { genres: [], artists: [], albums: [] };
       if (command === "subscribe_scan") return null;
@@ -159,6 +165,8 @@ test("the footer displays view totals and replaces them with multi-selection tot
     (command, args) => {
       if (command === "window_settings_get") return { browser_visible: false };
       if (command === "import_settings_get") return { copy_files: false, watched_folders: [] };
+      if (command === "sync_status_get")
+        return { enabled: false, running: false, port: null, error: null };
       if (command === "subscribe_player" || command === "subscribe_scan") return null;
       if (command === "view_open") {
         return {
@@ -196,4 +204,38 @@ test("the footer displays view totals and replaces them with multi-selection tot
   await waitFor(() => expect(footer.textContent).toBe("2 of 3 songs selected, 2 hours, 8 MB"));
   fireEvent.click(alpha);
   await waitFor(() => expect(footer.textContent).toBe("3 songs, 2 days, 3 GB"));
+});
+
+test("Allow Wi-Fi sync saves the preference and shows that the server is listening", async () => {
+  const calls: unknown[] = [];
+  mockIPC(
+    (command, args) => {
+      if (command === "window_settings_get") return {};
+      if (command === "import_settings_get") return { copy_files: false, watched_folders: [] };
+      if (command === "sync_status_get")
+        return { enabled: false, running: false, port: null, error: null };
+      if (command === "sync_set_enabled") {
+        calls.push(args);
+        return { enabled: true, running: true, port: 47123, error: null };
+      }
+      if (command === "subscribe_player" || command === "subscribe_scan") return null;
+      if (command === "browser_facets") return { genres: [], artists: [], albums: [] };
+      if (command === "view_open")
+        return { view_id: "1", count: 0, revision: 0, totals: emptyTotals };
+      if (command === "view_rows") return [];
+      throw new Error(`unexpected command ${command}`);
+    },
+    { shouldMockEvents: true },
+  );
+
+  render(() => <App />);
+  const toggle = await screen.findByRole("checkbox", { name: "Allow Wi-Fi sync" });
+  await waitFor(() => expect((toggle as HTMLInputElement).disabled).toBe(false));
+  expect((toggle as HTMLInputElement).checked).toBe(false);
+  expect(await screen.findByText("Paired phones can't sync while this is off.")).toBeDefined();
+
+  fireEvent.click(toggle);
+  await waitFor(() => expect(calls).toEqual([{ enabled: true }]));
+  expect(await screen.findByText("Paired phones can sync over Wi-Fi (port 47123).")).toBeDefined();
+  expect((toggle as HTMLInputElement).checked).toBe(true);
 });

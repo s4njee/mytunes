@@ -1,5 +1,11 @@
 import { createSignal, For, Show } from "solid-js";
-import type { BrowserOption, ImportSettings, ScanProgress, WindowTheme } from "../bindings";
+import type {
+  BrowserOption,
+  ImportSettings,
+  ScanProgress,
+  SyncStatus_Serialize,
+  WindowTheme,
+} from "../bindings";
 import { ColumnBrowser, type Facet, type FacetLabel } from "./ColumnBrowser";
 import { formatTrackTime, ResizeHandle } from "./controls";
 import { Icon, type IconName } from "./Icon";
@@ -37,6 +43,8 @@ interface WindowProps extends TrackTableProps {
   scanProgress?: ScanProgress;
   importNotice?: string;
   importSettings?: ImportSettings;
+  syncStatus?: SyncStatus_Serialize;
+  onSyncEnabled?: (enabled: boolean) => void;
   preferenceBusy?: boolean;
   preferenceError?: string;
   onAddFolder?: () => void;
@@ -412,10 +420,38 @@ function StatusBar(props: WindowProps) {
               <Show when={props.preferenceError}>{(error) => <p role="alert">{error()}</p>}</Show>
             </fieldset>
           </Show>
+          <Show when={props.onSyncEnabled}>
+            <fieldset class="sync-options" disabled={props.preferenceBusy}>
+              <legend>Devices</legend>
+              <label class="allow-sync">
+                <input
+                  type="checkbox"
+                  checked={props.syncStatus?.enabled ?? false}
+                  disabled={!props.syncStatus}
+                  onChange={(event) => {
+                    const enabled = event.currentTarget.checked;
+                    event.currentTarget.checked = props.syncStatus?.enabled ?? false;
+                    props.onSyncEnabled?.(enabled);
+                  }}
+                />
+                Allow Wi-Fi sync
+              </label>
+              <p class="sync-state" aria-live="polite">
+                {syncStateText(props.syncStatus)}
+              </p>
+            </fieldset>
+          </Show>
         </div>
       </details>
     </footer>
   );
+}
+
+function syncStateText(status: SyncStatus_Serialize | undefined): string {
+  if (!status) return "";
+  if (status.running) return `Paired phones can sync over Wi-Fi (port ${status.port}).`;
+  if (status.enabled && status.error) return `Wi-Fi sync could not start: ${status.error}`;
+  return "Paired phones can't sync while this is off.";
 }
 
 /** Desktop layout shared by the fixture preview and the connected library. */

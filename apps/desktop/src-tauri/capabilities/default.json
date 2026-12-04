@@ -26,6 +26,8 @@
     "allow-subscribe-player",
     "allow-subscribe-scan",
     "allow-subscribe-sync",
+    "allow-sync-status-get",
+    "allow-sync-set-enabled",
     "core:event:allow-listen",
     "core:event:allow-unlisten"
   ]
