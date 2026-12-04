@@ -19,7 +19,7 @@
   },
   "dependencies": {
     "@solidjs/web": "2.0.1",
-    "@tauri-apps/api": "2.12.5",
+    "@tauri-apps/api": "2.13.0",
     "solid-js": "2.0.1"
   },
   "devDependencies": {
