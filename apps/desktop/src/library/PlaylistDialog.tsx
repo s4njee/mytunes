@@ -1,13 +1,22 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
+import { newSmartDefinition, type SmartDefinition, SmartRules } from "./SmartRules";
 
 export interface ExistingPlaylist {
   id: string;
   name: string;
   folder: boolean;
+  rules?: SmartDefinition;
 }
 
 export type PlaylistDraft =
   | { kind: "create"; name: string; folder: boolean; parentId: string | null }
+  | {
+      kind: "save_smart";
+      id: string | null;
+      name: string;
+      parent_id: string | null;
+      rules: SmartDefinition;
+    }
   | { kind: "rename"; id: string; name: string }
   | { kind: "delete"; id: string };
 
@@ -24,7 +33,8 @@ interface PlaylistDialogProps {
 export function PlaylistDialog(props: PlaylistDialogProps) {
   let dialog: HTMLDialogElement | undefined;
   const [name, setName] = createSignal("");
-  const [folder, setFolder] = createSignal(false);
+  const [type, setType] = createSignal("playlist");
+  const [rules, setRules] = createSignal(newSmartDefinition());
   const [parent, setParent] = createSignal("");
   const [deleting, setDeleting] = createSignal(false);
   const existing = () => (typeof props.editor === "object" ? props.editor : undefined);
@@ -35,7 +45,18 @@ export function PlaylistDialog(props: PlaylistDialogProps) {
       if (previous?.[0] === editor) return;
       if (editor) {
         setName(editor === "create" ? "" : editor.name);
-        setFolder(false);
+        setType(
+          editor === "create"
+            ? "playlist"
+            : editor.rules
+              ? "smart"
+              : editor.folder
+                ? "folder"
+                : "playlist",
+        );
+        setRules(
+          editor === "create" ? newSmartDefinition() : (editor.rules ?? newSmartDefinition()),
+        );
         setParent(activeFolder ?? "");
         setDeleting(false);
         if (dialog && !dialog.open) {
@@ -52,14 +73,31 @@ export function PlaylistDialog(props: PlaylistDialogProps) {
   function save() {
     const current = existing();
     if (current && deleting()) props.onSave({ kind: "delete", id: current.id });
+    else if (type() === "smart")
+      props.onSave({
+        kind: "save_smart",
+        id: current?.id ?? null,
+        name: name(),
+        parent_id: parent() || null,
+        rules: rules(),
+      });
     else if (current) props.onSave({ kind: "rename", id: current.id, name: name() });
     else
-      props.onSave({ kind: "create", name: name(), folder: folder(), parentId: parent() || null });
+      props.onSave({
+        kind: "create",
+        name: name(),
+        folder: type() === "folder",
+        parentId: parent() || null,
+      });
   }
 
   return (
     <dialog
-      class="remove-tracks playlist-editor"
+      class={{
+        "remove-tracks": true,
+        "playlist-editor": true,
+        "smart-playlist-editor": type() === "smart" && !deleting(),
+      }}
       aria-labelledby="playlist-editor-heading"
       ref={(element) => {
         dialog = element;
@@ -99,12 +137,10 @@ export function PlaylistDialog(props: PlaylistDialogProps) {
           <Show when={!existing()}>
             <label>
               Type
-              <select
-                value={folder() ? "folder" : "playlist"}
-                onChange={(event) => setFolder(event.currentTarget.value === "folder")}
-              >
+              <select value={type()} onChange={(event) => setType(event.currentTarget.value)}>
                 <option value="playlist">Playlist</option>
                 <option value="folder">Folder</option>
+                <option value="smart">Smart Playlist</option>
               </select>
             </label>
             <label>
@@ -116,6 +152,9 @@ export function PlaylistDialog(props: PlaylistDialogProps) {
                 </For>
               </select>
             </label>
+          </Show>
+          <Show when={type() === "smart"}>
+            <SmartRules definition={rules()} change={setRules} />
           </Show>
         </Show>
         <Show when={props.error}>

@@ -10,6 +10,7 @@
     "allow-view-selection-stats",
     "allow-view-track-ids",
     "allow-playlist-list",
+    "allow-playlist-smart-get",
     "allow-playlist-edit",
     "allow-browser-facets",
     "allow-window-settings-get",

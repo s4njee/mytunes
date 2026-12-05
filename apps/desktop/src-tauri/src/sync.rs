@@ -233,13 +233,23 @@ impl SyncService {
         async_runtime::spawn(async move {
             while progress.changed().await.is_ok() {
                 let snapshot = progress.borrow_and_update().clone();
-                if let Some(snapshot) = snapshot
-                    && let Err(error) = app
+                if let Some(snapshot) = snapshot {
+                    if snapshot.stage == mt_sync_server::progress::SyncStage::Complete {
+                        let app = app.clone();
+                        async_runtime::spawn_blocking(move || {
+                            let library = app.state::<Arc<DesktopLibrary>>();
+                            if let Ok(revision) = library.invalidate_views() {
+                                let _ = crate::events::LibraryChanged { revision }.emit(&app);
+                            }
+                        });
+                    }
+                    if let Err(error) = app
                         .state::<crate::events::DesktopChannels>()
                         .sync
                         .publish(SyncProgress::from(snapshot))
-                {
-                    eprintln!("could not publish sync progress: {error:?}");
+                    {
+                        eprintln!("could not publish sync progress: {error:?}");
+                    }
                 }
                 tokio::time::sleep(PROGRESS_INTERVAL).await;
             }

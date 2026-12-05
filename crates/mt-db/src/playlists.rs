@@ -1,9 +1,13 @@
 //! Desktop playlist hierarchy and ordered membership.
 
-use std::collections::HashSet;
+use std::{collections::HashSet, time::SystemTime};
 
+pub use mt_smart::SmartPlaylist;
+use mt_smart::{RuleError, built_ins, compile};
 use mt_types::{PlaylistId, TrackId};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{
+    Connection, OptionalExtension, Transaction, TransactionBehavior, params, params_from_iter,
+};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use uuid::Uuid;
@@ -68,6 +72,9 @@ pub enum PlaylistError {
     /// A bound playlist-edit argument could not be encoded.
     #[error("Could not read the playlist selection.")]
     Json(#[from] serde_json::Error),
+    /// The proposed rules are not valid for this playlist.
+    #[error(transparent)]
+    Rule(#[from] RuleError),
 }
 
 /// List the source tree in sibling order. Each parent precedes its children
@@ -110,6 +117,184 @@ fn ensure_editable(db: &Connection, id: &PlaylistId) -> Result<(), PlaylistError
         PlaylistKind::Manual | PlaylistKind::Otg => Ok(()),
         PlaylistKind::Smart | PlaylistKind::Folder => Err(PlaylistError::NotEditable),
     }
+}
+
+fn now_ms() -> i64 {
+    SystemTime::UNIX_EPOCH
+        .elapsed()
+        .ok()
+        .and_then(|duration| i64::try_from(duration.as_millis()).ok())
+        .unwrap_or(0)
+}
+
+/// Install the default sources once, without recreating playlists users delete.
+pub fn install_smart_defaults(db: &mut Connection) -> Result<(), PlaylistError> {
+    const MARKER: &str = "desktop.smart_playlists_initialized";
+    if db
+        .prepare_cached("SELECT 1 FROM settings WHERE key = ?")?
+        .exists([MARKER])?
+    {
+        return Ok(());
+    }
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if tx.execute(
+        "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, 'true')",
+        [MARKER],
+    )? > 0
+    {
+        let now = now_ms();
+        for (label, definition) in built_ins() {
+            let id = PlaylistId(Uuid::now_v7().to_string());
+            write_smart_source(&tx, &id, label, None, &definition)?;
+            materialize(&tx, &id, &definition, now)?;
+        }
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+/// Fetch the editable rule definition of a smart source.
+pub fn smart_definition(db: &Connection, id: &PlaylistId) -> Result<SmartPlaylist, PlaylistError> {
+    stored_definition(db, id)?.ok_or(PlaylistError::Missing)
+}
+
+fn stored_definition(
+    db: &Connection,
+    id: &PlaylistId,
+) -> Result<Option<SmartPlaylist>, PlaylistError> {
+    let raw = db.query_row(
+        "SELECT smart_rules FROM playlists WHERE id = ?1 AND kind = 'smart' AND smart_rules IS NOT NULL",
+        [&id.0],
+        |row| row.get::<_, String>(0),
+    ).optional()?;
+    raw.as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(Into::into)
+}
+
+/// Create a smart source, or replace an existing smart source's rules and name.
+/// Materialization is atomic with the definition, even when live mode is off.
+pub fn save_smart(
+    db: &mut Connection,
+    id: Option<&PlaylistId>,
+    label: &str,
+    parent: Option<&PlaylistId>,
+    rules: &SmartPlaylist,
+) -> Result<PlaylistId, PlaylistError> {
+    let label = name(label)?;
+    let now = now_ms();
+    let _ = compile(rules, now)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let id = if let Some(id) = id {
+        if tx.execute(
+            "UPDATE playlists SET name = ?2, smart_rules = ?3 WHERE id = ?1 AND kind = 'smart'",
+            params![id.0, label, serde_json::to_string(rules)?],
+        )? == 0
+        {
+            return Err(PlaylistError::Missing);
+        }
+        id.clone()
+    } else {
+        if let Some(parent) = parent
+            && kind(&tx, parent)? != PlaylistKind::Folder
+        {
+            return Err(PlaylistError::NotFolder);
+        }
+        let id = PlaylistId(Uuid::now_v7().to_string());
+        write_smart_source(&tx, &id, label, parent, rules)?;
+        id
+    };
+    materialize(&tx, &id, rules, now)?;
+    tx.commit()?;
+    Ok(id)
+}
+
+fn write_smart_source(
+    db: &Transaction<'_>,
+    id: &PlaylistId,
+    label: &str,
+    parent: Option<&PlaylistId>,
+    rules: &SmartPlaylist,
+) -> Result<(), PlaylistError> {
+    db.execute(
+        "INSERT INTO playlists (id, name, kind, parent_id, smart_rules, sort_order)
+         VALUES (?1, ?2, 'smart', ?3, ?4, COALESCE((SELECT MAX(sort_order) + 1
+                 FROM playlists WHERE parent_id IS ?3), 0))",
+        params![
+            id.0,
+            label,
+            parent.map(|id| id.0.as_str()),
+            serde_json::to_string(rules)?
+        ],
+    )?;
+    Ok(())
+}
+
+/// Refresh one live source if necessary before building its desktop snapshot.
+/// Returns whether membership changed. Static and non-smart sources are no-ops.
+pub fn refresh_live_source(db: &mut Connection, id: &PlaylistId) -> Result<bool, PlaylistError> {
+    if !stored_definition(db, id)?.is_some_and(|rules| rules.live) {
+        return Ok(false);
+    }
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // Re-read inside the transaction so a writer cannot race a stale definition.
+    let changed = if let Some(current) = stored_definition(&tx, id)?.filter(|rules| rules.live) {
+        materialize(&tx, id, &current, now_ms())?
+    } else {
+        false
+    };
+    tx.commit()?;
+    Ok(changed)
+}
+
+/// Refresh live membership before a sync planner reads playlists and tracks
+/// from the same transaction. Rule definitions never leave the desktop.
+pub fn refresh_live_sources(tx: &Transaction<'_>) -> Result<(), PlaylistError> {
+    let rules = tx.prepare_cached(
+        "SELECT id, smart_rules FROM playlists WHERE kind = 'smart' AND smart_rules IS NOT NULL",
+    )?.query_map([], |row| Ok((PlaylistId(row.get(0)?), row.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let now = now_ms();
+    for (id, definition) in rules {
+        let definition: SmartPlaylist = serde_json::from_str(&definition)?;
+        if definition.live {
+            materialize(tx, &id, &definition, now)?;
+        }
+    }
+    Ok(())
+}
+
+fn materialize(
+    tx: &Transaction<'_>,
+    id: &PlaylistId,
+    rules: &SmartPlaylist,
+    now: i64,
+) -> Result<bool, PlaylistError> {
+    let query = compile(rules, now)?;
+    let matching = tx
+        .prepare(&query.sql)?
+        .query_map(params_from_iter(&query.parameters), |row| {
+            row.get::<_, String>(0)
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let previous = tx
+        .prepare_cached(
+            "SELECT track_id FROM playlist_items WHERE playlist_id = ?1 ORDER BY position",
+        )?
+        .query_map([&id.0], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if matching == previous {
+        return Ok(false);
+    }
+    tx.execute("DELETE FROM playlist_items WHERE playlist_id = ?1", [&id.0])?;
+    let mut insert = tx.prepare_cached(
+        "INSERT INTO playlist_items (playlist_id, position, track_id) VALUES (?1, ?2, ?3)",
+    )?;
+    for (position, track) in (0i64..).zip(&matching) {
+        insert.execute(params![id.0, position, track])?;
+    }
+    Ok(true)
 }
 
 /// Create an empty manual playlist or folder under the given folder.

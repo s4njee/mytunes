@@ -182,6 +182,7 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             tracks::track_reveal,
             tracks::tracks_remove,
             playlists::playlist_list,
+            playlists::playlist_smart_get,
             playlists::playlist_edit,
             playlists::view_track_ids,
             subscribe_player,

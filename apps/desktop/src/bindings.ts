@@ -46,6 +46,8 @@ export const commands = {
 	tracksRemove: (viewId: string, indexes: number[], trashFiles: boolean, options?: InvokeOptions) => typedError<RemovalOutcome, AppError>(__TAURI_INVOKE("tracks_remove", { viewId, indexes, trashFiles }, options)),
 	/**  List playlist sources in sibling order. */
 	playlistList: (options?: InvokeOptions) => typedError<PlaylistNode_Serialize[], AppError>(__TAURI_INVOKE("playlist_list", undefined, options)),
+	/**  Read a smart playlist's rules for the desktop editor. */
+	playlistSmartGet: (id: PlaylistId, options?: InvokeOptions) => typedError<SmartPlaylist_Serialize, AppError>(__TAURI_INVOKE("playlist_smart_get", { id }, options)),
 	/**  Edit a playlist or folder and invalidate its track views. */
 	playlistEdit: (edit: PlaylistEdit_Deserialize, options?: InvokeOptions) => typedError<PlaylistEditOutcome_Serialize, AppError>(__TAURI_INVOKE("playlist_edit", { edit }, options)),
 	/**  Resolve selected snapshot rows to the track IDs carried in a drag payload. */
@@ -158,6 +160,12 @@ export type ColumnPreference_Serialize = {
 	visible: boolean,
 };
 
+/**
+ *  The fields needed for each comparison. Open-ended and bounded comparisons
+ *  are separate variants so only the required operands are sent.
+ */
+export type Comparison = { op: "is"; value: Operand } | { op: "contains"; value: string } | { op: "starts_with"; value: string } | { op: "greater_than"; value: number | null } | { op: "less_than"; value: number | null } | { op: "in_range"; lower: number | null; upper: number | null } | { op: "in_last_days"; days: number };
+
 /**  Initial state for the Music tab. */
 export type DeviceMusic = DeviceMusic_Serialize | DeviceMusic_Deserialize;
 
@@ -219,6 +227,12 @@ export type LibraryChanged = {
 	/**  The revision returned by the library after invalidating views. */
 	revision: number,
 };
+
+/**  A count, runtime or storage budget for the ordered results. */
+export type Limit = { unit: "items"; amount: number } | { unit: "minutes"; amount: number | null } | { unit: "gigabytes"; amount: number | null };
+
+/**  The relationship between the children of a group. */
+export type Match = "all" | "any";
 
 /**  One checkable item in the desktop's Music tab. */
 export type MusicChoice = {
@@ -317,6 +331,12 @@ export type OpenedView = {
 	/**  Current library generation. */
 	revision: number,
 };
+
+/**
+ *  A comparison input. Numeric dates are UTC epoch milliseconds, rating is
+ *  expressed in stars, duration is milliseconds and file size is bytes.
+ */
+export type Operand = string | number | null;
 
 /**  A phone paired with this library. */
 export type PairedDevice = PairedDevice_Serialize | PairedDevice_Deserialize;
@@ -476,6 +496,8 @@ export type PlaylistEditOutcome_Serialize = {
 export type PlaylistEdit_Deserialize =
 /**  Add a playlist or folder, optionally inside a folder. */
 { kind: "create"; name: string; folder: boolean; parent_id?: PlaylistId | null } |
+/**  Create or update a smart playlist and evaluate its rules once. */
+{ kind: "save_smart"; id?: PlaylistId | null; name: string; parent_id?: PlaylistId | null; rules: SmartPlaylist_Deserialize } |
 /**  Change a source's name. */
 { kind: "rename"; id: PlaylistId; name: string } |
 /**  Remove a source without removing library tracks. */
@@ -494,6 +516,8 @@ export type PlaylistEdit_Deserialize =
 export type PlaylistEdit_Serialize =
 /**  Add a playlist or folder, optionally inside a folder. */
 { kind: "create"; name: string; folder: boolean; parent_id: PlaylistId | null } |
+/**  Create or update a smart playlist and evaluate its rules once. */
+{ kind: "save_smart"; id: PlaylistId | null; name: string; parent_id: PlaylistId | null; rules: SmartPlaylist_Serialize } |
 /**  Change a source's name. */
 { kind: "rename"; id: PlaylistId; name: string } |
 /**  Remove a source without removing library tracks. */
@@ -573,6 +597,12 @@ export type RemovalOutcome = {
 	trash_errors: number,
 };
 
+/**  Rules can be nested, with each group choosing its own match mode. */
+export type Rule = { kind: "group"; mode: Match; rules: Rule[] } | { kind: "compare"; column: RuleColumn; test: Comparison };
+
+/**  Rule columns, including every field available in the desktop song table. */
+export type RuleColumn = "checked" | "title" | "duration" | "artist" | "album" | "album_artist" | "genre" | "composer" | "year" | "track_number" | "rating" | "play_count" | "last_played" | "date_added" | "kind" | "size";
+
 /**  Current progress for a scan. */
 export type ScanProgress = {
 	/**  Number of supported files processed, including unchanged or unreadable files. */
@@ -598,12 +628,43 @@ errors: number } |
 /**  The import could not be committed. */
 { state: "failed" };
 
+/**  Rank matches before applying the optional limit. */
+export type SelectionOrder = "name" | "random" | "most_played" | "least_recently_played" | "highest_rated" | "most_recently_played" | "most_recently_added";
+
 /**  Statistics for the selected positions in a snapshot. */
 export type SelectionStats = {
 	/**  Number of distinct selected positions. */
 	count: number,
 	/**  Duration and file size of the selected rows. */
 	totals: ViewTotals,
+};
+
+/**
+ *  Complete editable rule set. `live` controls when callers update membership,
+ *  not the result of evaluating this rule set once.
+ */
+export type SmartPlaylist = SmartPlaylist_Serialize | SmartPlaylist_Deserialize;
+
+/**
+ *  Complete editable rule set. `live` controls when callers update membership,
+ *  not the result of evaluating this rule set once.
+ */
+export type SmartPlaylist_Deserialize = {
+	rule: Rule,
+	order: SelectionOrder,
+	limit?: Limit | null,
+	live: boolean,
+};
+
+/**
+ *  Complete editable rule set. `live` controls when callers update membership,
+ *  not the result of evaluating this rule set once.
+ */
+export type SmartPlaylist_Serialize = {
+	rule: Rule,
+	order: SelectionOrder,
+	limit: Limit | null,
+	live: boolean,
 };
 
 /**  Direction of a track sort. */

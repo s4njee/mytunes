@@ -11,7 +11,7 @@ use mt_sync_proto::events::{ApplyReport, Event, TrackStats, apply_events};
 use mt_sync_proto::have::HaveEntry;
 use mt_sync_proto::plan::{LibraryTrack, TrackStatus};
 use mt_sync_proto::wire::{PairRequest, WirePlaylist};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
@@ -38,6 +38,9 @@ pub enum StoreError {
     /// Sync selection settings could not be decoded, or exceed valid bounds.
     #[error("invalid music preferences")]
     MusicSettings,
+    /// Smart playlist membership could not be evaluated for this sync.
+    #[error("smart playlists: {0}")]
+    Playlist(#[from] mt_db::playlists::PlaylistError),
 }
 
 type Result<T> = std::result::Result<T, StoreError>;
@@ -249,10 +252,14 @@ impl DesktopStore {
     /// Missing phone, invalid preferences, or a library query failure.
     pub fn library(&self, device: Uuid) -> Result<SyncLibrary> {
         let mut db = self.db();
-        let read = db.transaction()?;
+        let read = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let settings = read_music(&read, device)?;
+        if settings.mode != MusicMode::Manual {
+            mt_db::playlists::refresh_live_sources(&read)?;
+        }
         let tracks = library_for_music(&read, &settings)?;
         let playlists = playlist_manifest(&read, &settings)?;
+        read.commit()?;
         Ok(SyncLibrary {
             settings,
             tracks,
@@ -276,13 +283,17 @@ impl DesktopStore {
     /// Missing phone, invalid preferences, or a library query failure.
     pub fn device_music(&self, device: Uuid) -> Result<DeviceMusic> {
         let mut db = self.db();
-        let read = db.transaction()?;
+        let read = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let settings = read_music(&read, device)?;
+        if settings.mode == MusicMode::Selected && !settings.playlists.is_empty() {
+            mt_db::playlists::refresh_live_sources(&read)?;
+        }
         let result = DeviceMusic {
             choices: music_choices(&read)?,
             estimate: music_estimate(&read, device, &settings)?,
             settings,
         };
+        read.commit()?;
         Ok(result)
     }
 
@@ -293,9 +304,13 @@ impl DesktopStore {
     /// Missing phone or unreadable library/settings.
     pub fn estimate_music(&self, device: Uuid) -> Result<(MusicSettings, Option<MusicEstimate>)> {
         let mut db = self.db();
-        let read = db.transaction()?;
+        let read = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let settings = read_music(&read, device)?;
+        if settings.mode == MusicMode::Selected && !settings.playlists.is_empty() {
+            mt_db::playlists::refresh_live_sources(&read)?;
+        }
         let estimate = music_estimate(&read, device, &settings)?;
+        read.commit()?;
         Ok((settings, estimate))
     }
 
@@ -320,6 +335,9 @@ impl DesktopStore {
             params![device.to_string(), settings.mode.key(), json, reserve],
         )? != 1 {
             return Err(StoreError::DeviceMissing);
+        }
+        if settings.mode == MusicMode::Selected && !settings.playlists.is_empty() {
+            mt_db::playlists::refresh_live_sources(&tx)?;
         }
         let estimate = music_estimate(&tx, device, &settings)?;
         tx.commit()?;

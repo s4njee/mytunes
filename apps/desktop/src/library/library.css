@@ -1055,6 +1055,57 @@ button.column-name {
   gap: 0.5rem;
 }
 
+.smart-playlist-editor {
+  box-sizing: border-box;
+  inline-size: min(44rem, calc(100vw - 3rem));
+  max-inline-size: none;
+  max-block-size: calc(100vh - 3rem);
+}
+
+.smart-rules,
+.smart-group {
+  display: grid;
+  gap: 0.5rem;
+  min-inline-size: 0;
+}
+
+.smart-group {
+  border: 1px solid var(--mt-desktop-control-edge);
+  padding: 0.6rem;
+  margin: 0;
+}
+
+.smart-group legend {
+  color: var(--mt-desktop-secondary);
+  padding-inline: 0.25rem;
+}
+
+.smart-rule {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 0.5rem;
+}
+
+.smart-comparison,
+.smart-policy,
+.smart-rule-actions,
+.playlist-editor form .smart-inline {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.playlist-editor .smart-comparison input,
+.playlist-editor .smart-policy > input {
+  width: 7rem;
+}
+
+.smart-policy {
+  padding-block: 0.5rem;
+}
+
 .playlist-folder-view {
   padding: 1rem;
 }

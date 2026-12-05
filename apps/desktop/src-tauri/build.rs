@@ -8,6 +8,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "view_selection_stats",
         "view_track_ids",
         "playlist_list",
+        "playlist_smart_get",
         "playlist_edit",
         "browser_facets",
         "window_settings_get",

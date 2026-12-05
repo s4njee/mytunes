@@ -83,6 +83,7 @@ export function App() {
   const [playlistEditor, setPlaylistEditor] = createSignal<"create" | ExistingPlaylist>();
   const [playlistBusy, setPlaylistBusy] = createSignal(false);
   const [playlistError, setPlaylistError] = createSignal("");
+  let playlistEditorRequest = 0;
   const [syncProgress, setSyncProgress] = createSignal<SyncProgress_Deserialize>();
   const activeDevice = createMemo(() => devices().find((device) => device.id === activeSource()));
   // undefined: sheet closed; null: the server could not start.
@@ -129,10 +130,7 @@ export function App() {
         name: item.name,
         icon: item.kind === "folder" ? "folder" : "playlist",
         depth,
-        manage: () => {
-          setPlaylistError("");
-          setPlaylistEditor({ id: item.id, name: item.name, folder: item.kind === "folder" });
-        },
+        manage: () => void managePlaylist(item),
         dropTracks:
           item.kind === "manual" || item.kind === "otg"
             ? (tracks: string[]) => void editPlaylist({ kind: "append", id: item.id, tracks })
@@ -142,6 +140,7 @@ export function App() {
         label: "New Playlist or Folder…",
         icon: "add",
         run: () => {
+          playlistEditorRequest += 1;
           setPlaylistError("");
           setPlaylistEditor("create");
         },
@@ -153,7 +152,9 @@ export function App() {
               icon: "playlist",
               run: () => {
                 setPlaylistSort(undefined);
-                void loadView().catch(() => reportError("Could not restore playlist order."));
+                void loadView(currentSpec(null)).catch(() =>
+                  reportError("Could not restore playlist order."),
+                );
               },
             }
           : undefined,
@@ -317,6 +318,27 @@ export function App() {
         ? { kind: draft.kind, name: draft.name, folder: draft.folder, parent_id: draft.parentId }
         : draft;
     void editPlaylist(edit, true);
+  }
+
+  async function managePlaylist(item: PlaylistNode) {
+    const request = ++playlistEditorRequest;
+    const editor = { id: item.id, name: item.name, folder: item.kind === "folder" };
+    setPlaylistError("");
+    if (item.kind !== "smart") {
+      setPlaylistEditor(editor);
+      return;
+    }
+    try {
+      const result = await commands.playlistSmartGet(item.id);
+      if (disposed || request !== playlistEditorRequest) return;
+      if (result.status === "ok") {
+        setPlaylistEditor({ ...editor, rules: result.data });
+        return;
+      }
+    } catch {
+      if (disposed || request !== playlistEditorRequest) return;
+    }
+    setActionNotice("Could not read this smart playlist's rules.");
   }
 
   function visibleTrackIds(indexes: number[]) {

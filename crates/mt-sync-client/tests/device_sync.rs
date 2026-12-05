@@ -884,3 +884,69 @@ async fn selected_playlists_commit_with_audio_and_preserve_local_lists() {
     assert_eq!(count(&phone.db, "SELECT count(*) FROM playlists"), 1);
     server.stop().await;
 }
+
+#[tokio::test]
+async fn a_selected_live_smart_playlist_sends_its_newly_matching_tracks() {
+    use mt_sync_server::music::{MusicMode, MusicSettings};
+    use mt_sync_server::store::DesktopStore;
+
+    let desk = desktop();
+    let (alpha, _) = add_track(&desk, 9, "Alpha", 1, false);
+    let (beta, _) = add_track(&desk, 11, "Beta", 1, false);
+    let mut db = mt_db::open_desktop(&desk.db).expect("desktop library");
+    mt_db::playlists::install_smart_defaults(&mut db).expect("install built-ins");
+    let id = db
+        .query_row(
+            "SELECT id FROM playlists WHERE name = 'Top Rated'",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .expect("rated playlist");
+    let (server, phone) = pair(&desk).await;
+    let store = DesktopStore::open(&desk.db).expect("desktop sync store");
+    store
+        .save_music(
+            phone.session.device_id,
+            MusicSettings {
+                mode: MusicMode::Selected,
+                playlists: vec![id.clone()],
+                ..Default::default()
+            },
+        )
+        .expect("select an empty smart playlist");
+    db.execute(
+        "UPDATE tracks SET rating = 80 WHERE id = ?1",
+        [alpha.to_string()],
+    )
+    .expect("rate Alpha");
+    db.execute(
+        "UPDATE tracks SET rating = 100 WHERE id = ?1",
+        [beta.to_string()],
+    )
+    .expect("rate Beta");
+    sync_device(
+        &phone.client,
+        &phone.db,
+        &library_root(&phone.db),
+        &phone.session,
+        Arc::new(AtomicBool::new(false)),
+        |_| {},
+    )
+    .await
+    .expect("sync rated tracks");
+    let phone_db = mt_db::open_device(&phone.db).expect("phone library");
+    let members = phone_db
+        .prepare(
+            "SELECT item.track_id FROM playlist_items item
+         JOIN sync_playlist_ids mapping ON mapping.local_id = item.playlist_id
+         WHERE mapping.remote_id = ?1 ORDER BY item.position",
+        )
+        .expect("member query")
+        .query_map([id], |row| row.get::<_, String>(0))
+        .expect("read members")
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .expect("member IDs");
+    assert_eq!(members, [beta.to_string(), alpha.to_string()]);
+    assert_eq!(assert_consistent(&phone.db), 2);
+    server.stop().await;
+}

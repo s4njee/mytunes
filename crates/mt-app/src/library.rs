@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use mt_audio::QueueItem;
 use mt_db::playlists;
-pub use mt_db::playlists::PlaylistNode;
+pub use mt_db::playlists::{PlaylistNode, SmartPlaylist};
 use mt_db::queries::{
     BrowserFacets, LibraryQueries, TrackFilter, TrackRow, TrackSearch, TrackSort, ViewTrack,
 };
@@ -73,6 +73,13 @@ pub enum PlaylistEdit {
         name: String,
         folder: bool,
         parent_id: Option<PlaylistId>,
+    },
+    /// Create or update a smart playlist and evaluate its rules once.
+    SaveSmart {
+        id: Option<PlaylistId>,
+        name: String,
+        parent_id: Option<PlaylistId>,
+        rules: SmartPlaylist,
     },
     /// Change a source's name.
     Rename { id: PlaylistId, name: String },
@@ -271,9 +278,11 @@ impl DesktopLibrary {
     /// Returns a library error if SQLite cannot open or migrate the file.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, AppError> {
         let path = path.as_ref();
+        let mut db = open_desktop(path).map_err(|_| AppError::Library)?;
+        playlists::install_smart_defaults(&mut db).map_err(playlist_error)?;
         Ok(Self {
             state: Mutex::new(LibraryState {
-                db: open_desktop(path).map_err(|_| AppError::Library)?,
+                db,
                 base_order: None,
                 views: VecDeque::new(),
                 revision: 0,
@@ -293,6 +302,11 @@ impl DesktopLibrary {
     /// Returns an error if the library cannot create the view.
     pub fn view_open(&self, spec: &ViewSpec) -> Result<OpenedView, AppError> {
         let mut state = self.state()?;
+        if let ViewSource::Playlist { playlist_id } = &spec.source
+            && playlists::refresh_live_source(&mut state.db, playlist_id).map_err(playlist_error)?
+        {
+            state.base_order = None;
+        }
         let base = ViewSpec {
             source: spec.source.clone(),
             sort: if spec.source == ViewSource::Library {
@@ -356,6 +370,11 @@ impl DesktopLibrary {
         playlists::list(&self.state()?.db).map_err(playlist_error)
     }
 
+    /// Read the persisted editable rules for a smart playlist.
+    pub fn smart_playlist(&self, id: &PlaylistId) -> Result<SmartPlaylist, AppError> {
+        playlists::smart_definition(&self.state()?.db, id).map_err(playlist_error)
+    }
+
     /// Read IDs for selected positions, including entries outside the rendered page.
     pub fn view_track_ids(&self, view_id: &str, indexes: &[u32]) -> Result<Vec<TrackId>, AppError> {
         let state = self.state()?;
@@ -380,6 +399,24 @@ impl DesktopLibrary {
                     playlists::create(&mut state.db, &name, folder, parent_id.as_ref())
                         .map_err(playlist_error)?,
                 );
+            }
+            PlaylistEdit::SaveSmart {
+                id,
+                name,
+                parent_id,
+                rules,
+            } => {
+                let saved = playlists::save_smart(
+                    &mut state.db,
+                    id.as_ref(),
+                    &name,
+                    parent_id.as_ref(),
+                    &rules,
+                )
+                .map_err(playlist_error)?;
+                if id.is_none() {
+                    created = Some(saved);
+                }
             }
             PlaylistEdit::Rename { id, name } => {
                 playlists::rename(&state.db, &id, &name).map_err(playlist_error)?;
@@ -1247,6 +1284,119 @@ mod tests {
             .expect("playlist still exists");
         assert_eq!(node.name, "Set list");
         assert_eq!(node.parent_id, Some(folder));
+    }
+
+    #[test]
+    fn smart_playlists_are_seeded_once_and_live_mode_refreshes_membership() {
+        let (dir, library) = library_with_tracks();
+        let defaults = library.playlists().expect("smart defaults");
+        let top = defaults
+            .iter()
+            .find(|item| item.name == "Top Rated")
+            .expect("top rated");
+        assert_eq!(
+            defaults
+                .iter()
+                .filter(|item| matches!(
+                    item.name.as_str(),
+                    "Recently Added" | "Most Played" | "Recently Played" | "Top Rated"
+                ))
+                .count(),
+            4
+        );
+        let rules = || {
+            serde_json::from_value::<SmartPlaylist>(serde_json::json!({
+            "rule": { "kind": "compare", "column": "rating", "test": { "op": "greater_than", "value": 2 } },
+            "order": "highest_rated", "limit": null, "live": false,
+        })).expect("test rules")
+        };
+        let id = library
+            .edit_playlist(PlaylistEdit::SaveSmart {
+                id: None,
+                name: "Keepers".into(),
+                parent_id: None,
+                rules: rules(),
+            })
+            .expect("create frozen playlist")
+            .created
+            .expect("new ID");
+        library
+            .state()
+            .expect("library state")
+            .db
+            .execute("UPDATE tracks SET rating = 80 WHERE id = 'a'", [])
+            .expect("rate a song");
+        let spec = ViewSpec {
+            source: ViewSource::Playlist {
+                playlist_id: id.clone(),
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            library
+                .view_open(&spec)
+                .expect("open static playlist")
+                .count,
+            0
+        );
+
+        let mut live = rules();
+        live.live = true;
+        library
+            .edit_playlist(PlaylistEdit::SaveSmart {
+                id: Some(id.clone()),
+                name: "Keepers".into(),
+                parent_id: None,
+                rules: live,
+            })
+            .expect("enable live updates");
+        assert!(library.smart_playlist(&id).expect("saved rules").live);
+        let original = library.view_open(&spec).expect("open live playlist");
+        assert_eq!(
+            track_ids(
+                library
+                    .view_rows(&original.view_id, 0, 3)
+                    .expect("first live rows")
+            ),
+            ["a"]
+        );
+        library
+            .state()
+            .expect("library state")
+            .db
+            .execute("UPDATE tracks SET rating = 100 WHERE id = 'b'", [])
+            .expect("rate another song");
+        let refreshed = library.view_open(&spec).expect("open refreshed playlist");
+        assert_eq!(
+            track_ids(
+                library
+                    .view_rows(&refreshed.view_id, 0, 3)
+                    .expect("updated live rows")
+            ),
+            ["b", "a"]
+        );
+        assert_eq!(
+            track_ids(
+                library
+                    .view_rows(&original.view_id, 0, 3)
+                    .expect("original view stays ordered")
+            ),
+            ["a"]
+        );
+
+        library
+            .edit_playlist(PlaylistEdit::Delete { id: top.id.clone() })
+            .expect("remove built-in");
+        drop(library);
+        let reopened =
+            DesktopLibrary::open(dir.path().join("library.sqlite")).expect("reopen library");
+        assert!(
+            !reopened
+                .playlists()
+                .expect("sources after reopen")
+                .iter()
+                .any(|item| item.name == "Top Rated")
+        );
     }
 
     #[test]

@@ -1,7 +1,9 @@
 use std::sync::Arc;
 
-use mt_app::library::{AppError, DesktopLibrary, PlaylistEdit, PlaylistEditOutcome, PlaylistNode};
-use mt_types::TrackId;
+use mt_app::library::{
+    AppError, DesktopLibrary, PlaylistEdit, PlaylistEditOutcome, PlaylistNode, SmartPlaylist,
+};
+use mt_types::{PlaylistId, TrackId};
 use tauri::{AppHandle, State, async_runtime};
 use tauri_specta::Event;
 
@@ -15,6 +17,19 @@ pub async fn playlist_list(
 ) -> Result<Vec<PlaylistNode>, AppError> {
     let library = library.inner().clone();
     async_runtime::spawn_blocking(move || library.playlists())
+        .await
+        .map_err(|_| AppError::Unavailable)?
+}
+
+/// Read a smart playlist's rules for the desktop editor.
+#[tauri::command]
+#[specta::specta]
+pub async fn playlist_smart_get(
+    library: State<'_, Arc<DesktopLibrary>>,
+    id: PlaylistId,
+) -> Result<SmartPlaylist, AppError> {
+    let library = library.inner().clone();
+    async_runtime::spawn_blocking(move || library.smart_playlist(&id))
         .await
         .map_err(|_| AppError::Unavailable)?
 }
