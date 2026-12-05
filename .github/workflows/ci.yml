@@ -189,6 +189,15 @@ jobs:
         with:
           key: android
       - run: flutter pub get
+      - name: Check Android release networking permission
+        run: |
+          python3 - <<'PY'
+          from xml.etree import ElementTree
+          manifest = ElementTree.parse('android/app/src/main/AndroidManifest.xml')
+          name = '{http://schemas.android.com/apk/res/android}name'
+          if not any(p.get(name) == 'android.permission.INTERNET' for p in manifest.findall('uses-permission')):
+              raise SystemExit('Wi-Fi sync needs INTERNET in the shared Android manifest, not only debug/profile.')
+          PY
       - run: flutter analyze
       - run: flutter test
       - run: flutter build apk --debug
