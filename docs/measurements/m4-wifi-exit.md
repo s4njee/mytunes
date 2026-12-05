@@ -96,6 +96,12 @@ theme, the library was empty and **Pair with Computer** was the only
 selectable library item. These checks do not cover a physical phone or a
 second desktop webview engine.
 
+The Windows CI job is wired to run the same packaged smoke with WebView2
+and save light and dark screenshots of a simulated offline phone. The
+Windows build uses its own application identifier and a driver matched to
+the installed runtime. The smoke passed locally on WebKitGTK. No hosted
+WebView2 result has been recorded yet. [Tauri WebDriver CI guide](https://v2.tauri.app/develop/tests/webdriver/ci/)
+
 ## Native loopback rehearsal
 
 This optional diagnostic imports the same 2,000 WAVs into a new desktop

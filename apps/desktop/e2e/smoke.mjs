@@ -6,6 +6,9 @@
 // (`cargo install tauri-driver --locked`) and the platform WebDriver
 // (WebKitWebDriver on Linux, msedgedriver on Windows; macOS is unsupported).
 //
+// Windows builds need the disposable app identifier:
+// pnpm tauri build --debug --no-bundle --config e2e/tauri.windows-smoke.conf.json
+//
 // Usage: node e2e/smoke.mjs [path-to-app-binary]
 
 import { spawn } from "node:child_process";
@@ -13,6 +16,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { checkSyncViews } from "./sync-views.mjs";
 
 const exe = process.platform === "win32" ? ".exe" : "";
 const app = resolve(process.argv[2] ?? `../../target/debug/mytunes-desktop${exe}`);
@@ -56,7 +60,21 @@ async function waitForDriver() {
   throw new Error("tauri-driver did not start");
 }
 
-const appData = mkdtempSync(resolve(tmpdir(), "mytunes-e2e-"));
+const windows = process.platform === "win32";
+const testIdentifier = "io.github.s4njee.mytunes.e2e";
+if (windows && !process.env.APPDATA) throw new Error("Windows APPDATA is missing");
+const appData = windows
+  ? resolve(process.env.APPDATA, testIdentifier)
+  : mkdtempSync(resolve(tmpdir(), "mytunes-e2e-"));
+if (windows && existsSync(appData)) {
+  throw new Error(
+    `A Windows smoke-test profile already exists at ${appData}. Use a fresh profile.`,
+  );
+}
+const dbPath = resolve(
+  windows ? appData : resolve(appData, "io.github.s4njee.mytunes"),
+  "library.sqlite",
+);
 let remoteRequests = 0;
 const server = createServer((_request, response) => {
   remoteRequests += 1;
@@ -69,7 +87,7 @@ await new Promise((ready, reject) => {
 });
 const remote = `http://127.0.0.1:${server.address().port}/remote-test`;
 const driver = spawn("tauri-driver", ["--port", String(PORT)], {
-  env: { ...process.env, XDG_DATA_HOME: appData, XDG_CONFIG_HOME: appData, APPDATA: appData },
+  env: windows ? process.env : { ...process.env, XDG_DATA_HOME: appData, XDG_CONFIG_HOME: appData },
   stdio: ["ignore", "inherit", "inherit"],
 });
 let session;
@@ -100,6 +118,9 @@ try {
   const title = await wd("GET", `${s}/title`);
   await find(".track-table");
   await find(".library-summary");
+  if (!existsSync(dbPath)) {
+    throw new Error(`The app did not open the isolated test library at ${dbPath}`);
+  }
 
   // Mocks bypass the packaged webview's app-command allowlist. Use the fresh
   // app here to exercise both success and typed errors through real IPC.
@@ -240,6 +261,7 @@ try {
   console.log(`window title: ${title}`);
   const message = await wd("GET", `${s}/element/${await find(".library-summary")}/text`);
   console.log(`library status: ${message}`);
+  await checkSyncViews({ dbPath, sessionPath: s, wd, find, settings: saved });
   console.log(
     "Typed IPC, player subscription, restored layout and remote content protection passed",
   );
@@ -250,7 +272,7 @@ try {
   if (session) await wd("DELETE", `/session/${session}`).catch(() => {});
   driver.kill();
   server.close();
-  rmSync(appData, { recursive: true, force: true });
+  rmSync(appData, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
 }
 
 console.log(ok ? "SMOKE OK" : "SMOKE FAILED");

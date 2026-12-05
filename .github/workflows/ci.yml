@@ -127,6 +127,8 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = "Linux" ]; then
             pnpm tauri build --debug --bundles appimage
+          elif [ "$RUNNER_OS" = "Windows" ]; then
+            pnpm tauri build --debug --no-bundle --config e2e/tauri.windows-smoke.conf.json
           else
             pnpm tauri build --debug --no-bundle
           fi
@@ -136,6 +138,37 @@ jobs:
           sudo apt-get install -y webkit2gtk-driver xvfb
           cargo install tauri-driver --locked
           xvfb-run -a pnpm e2e
+      - name: WebView2 smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          MYTUNES_E2E_SCREENSHOTS: ${{ runner.temp }}/mytunes-sync-views
+        run: |
+          $toolDir = Join-Path $env:RUNNER_TEMP 'mytunes-webview2-tools'
+          $toolBin = Join-Path $toolDir 'bin'
+          cargo install tauri-driver --locked --root $toolDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Match the installed WebView2 runtime, which need not match Edge.
+          cargo install --git https://github.com/chippers/msedgedriver-tool --rev 8c4b34f51b45f5cf08013366d703de464ab871d1 --locked --root $toolDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $driverDir = Join-Path $env:RUNNER_TEMP 'mytunes-webview2-driver'
+          New-Item -ItemType Directory -Path $driverDir -Force | Out-Null
+          Push-Location $driverDir
+          try {
+            & (Join-Path $toolBin "msedgedriver-tool.exe")
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+          $env:PATH = "$driverDir;$toolBin;$env:PATH"
+          pnpm e2e
+      - name: Upload WebView2 sync screenshots
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: mytunes-webview2-sync-views
+          path: ${{ runner.temp }}/mytunes-sync-views/*.png
+          if-no-files-found: error
       - name: Upload Linux AppImage
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v7
