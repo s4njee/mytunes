@@ -148,9 +148,16 @@ the paired device. The request is idempotent for an already ended session.
 | `play` | `{"track":"<id>"}` | `play_count += 1`; `last_played_at = max(last_played_at, ts)` |
 | `skip` | `{"track":"<id>"}` | `skip_count += 1` |
 | `rating` | `{"track":"<id>","rating":0..100 step 20}` | Applied only if `ts > rating_updated_at` (last writer wins); then `rating_updated_at = ts` |
-| `otg` | `{"otg_id":"<uuid>","name":"On-The-Go","tracks":[…]}` | Creates or replaces the desktop playlist with that `otg_id`, named "On-The-Go N" |
+| `otg` | `{"otg_id":"<uuid>","tracks":[…]}` | Creates or replaces the desktop playlist with that `otg_id`, named "On-The-Go N" |
 
 Events for unknown tracks are acknowledged and dropped (the track was deleted on the desktop). Desktop and phone share the playback accounting in `mt-audio`. Each queue pass can record one play after the earlier of half the track or four minutes of audible playback and one manual skip strictly between two and twenty seconds of audible playback. Seeks do not count as listening. The phone's native playback subscriber persists those events independently of the Flutter screen. Recording a rating commits the local rating and its outbound event together.
+
+The phone snapshots its On-The-Go draft into one durable event when sync starts.
+It uses that event's ID as the playlist ID on every retry. Ordered duplicates
+survive the snapshot. Acknowledgement removes only the draft entries included
+in the snapshot, in the same device transaction that acknowledges the event.
+It does not remove tracks appended after sync started, even if the user cleared
+and rebuilt the draft while an upload was outstanding.
 
 ## 5. What the phone does with a plan
 

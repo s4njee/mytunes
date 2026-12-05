@@ -122,6 +122,7 @@ class PodMenuRow extends StatelessWidget {
     required this.index,
     required this.onSelect,
     required this.onActivate,
+    this.flash = false,
   });
 
   final String label;
@@ -132,6 +133,7 @@ class PodMenuRow extends StatelessWidget {
   final int index;
   final VoidCallback onSelect;
   final VoidCallback onActivate;
+  final bool flash;
 
   @override
   Widget build(BuildContext context) {
@@ -152,6 +154,7 @@ class PodMenuRow extends StatelessWidget {
       child: DecoratedBox(
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(radius),
+          border: flash ? Border.all(color: colors.accent, width: 2) : null,
           color: selected ? colors.selectedRowBg : null,
         ),
         child: Padding(

@@ -2,7 +2,7 @@
 //!
 //! [`sync_device`] runs one whole session against a paired desktop:
 //!
-//! 1. send the have-list and unacknowledged play/skip/rating events;
+//! 1. send the have-list and unacknowledged play/skip/rating/On-The-Go events;
 //! 2. fetch the plan and **stage** incoming metadata without changing visible tracks,
 //!    with rows for tracks not yet downloaded kept invisible in
 //!    `sync_staged_tracks`;
@@ -688,6 +688,8 @@ pub async fn sync_device(
     let sid = begin.session;
     let result = async {
         client.put_have(&sid, &have).await?;
+        check(&cancel)?;
+        DeviceStore::new(&db).stage_on_the_go().map_err(db_error)?;
 
         let mut summary = SyncSummary::default();
         loop {

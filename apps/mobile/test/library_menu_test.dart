@@ -3,7 +3,8 @@ import 'dart:io';
 import 'dart:ui' show ImageByteFormat, SemanticsAction, SemanticsRole;
 
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
-import 'package:flutter/services.dart' show FontLoader, rootBundle;
+import 'package:flutter/services.dart'
+    show FontLoader, SystemChannels, rootBundle;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart' show ThemeMode;
@@ -18,6 +19,7 @@ import 'package:mytunes_pod/src/rust/api/device.dart';
 import 'package:mytunes_pod/src/rust/api/playback.dart';
 import 'package:mytunes_pod/theme/mt_theme.dart';
 import 'package:mytunes_pod/theme/tokens.g.dart';
+import 'package:mytunes_pod/track_list.dart';
 
 void main() {
   test('reads the legacy EQ shuffle preference and defaults repeat to Off', () {
@@ -324,6 +326,81 @@ void main() {
     await _select(tester, 0);
     expect(library.shuffle, PlaybackShuffle.albums);
   });
+
+  _libraryTest(
+    'holding songs and albums fills the draft and clearing needs confirmation',
+    (tester) async {
+      _portrait(tester);
+      final haptics = <Object?>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'HapticFeedback.vibrate') {
+          haptics.add(call.arguments);
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+      final library = _LibraryStub(songCount: 3);
+      await tester.pumpWidget(MyTunesPod(library: Future.value(library)));
+      await tester.pumpAndSettle();
+
+      Future<void> hold() async {
+        final gesture = await tester.startGesture(
+          tester.getCenter(find.text('PLAY')),
+        );
+        await tester.pump(const Duration(milliseconds: 600));
+        await tester.pump();
+        await gesture.up();
+        await tester.pumpAndSettle();
+      }
+
+      await _enterMusic(tester, 3); // Songs.
+      _navigation(tester).select(1);
+      await tester.pumpAndSettle();
+      await hold();
+      expect(library.onTheGo.map((track) => track.id), ['1']);
+      expect(find.text('Added to On-The-Go'), findsOneWidget);
+      expect(
+        tester
+            .widgetList<TrackRow>(find.byType(TrackRow))
+            .singleWhere((row) => row.number == 2)
+            .flash,
+        isTrue,
+      );
+      expect(library.played, isFalse);
+      await _back(tester);
+      await _select(tester, 2); // Albums.
+      await hold();
+      expect(library.onTheGo.map((track) => track.id), [
+        '1',
+        'disc-1-track-2',
+        'disc-2-track-1',
+      ]);
+      expect(
+        haptics.where((value) => value == 'HapticFeedbackType.mediumImpact'),
+        hasLength(2),
+      );
+      expect(library.played, isFalse);
+
+      await _back(tester);
+      await _select(tester, 0); // Playlists.
+      await _select(tester, 0); // On-The-Go.
+      expect(find.text('Song 2'), findsOneWidget);
+      expect(find.text('First track'), findsOneWidget);
+      expect(find.text('Second track'), findsOneWidget);
+      await _select(tester, 3); // Clear Playlist.
+      expect(find.text('Clear the playlist?'), findsOneWidget);
+      await _select(tester, 0); // Keep Playlist.
+      expect(library.onTheGo, hasLength(3));
+      await _select(tester, 3);
+      await _select(tester, 1); // Confirm.
+      expect(find.text('On-The-Go is empty'), findsOneWidget);
+      expect(library.onTheGo, isEmpty);
+      expect((await library.libraryCounts()).songs, 3);
+    },
+  );
 
   _libraryTest('Albums browses 500 tiles and reveals the wheel selection', (
     tester,
@@ -780,6 +857,7 @@ class _LibraryStub implements DeviceLibrary {
   final transport = <String>[];
   final settings = <String, String>{};
   final catalog = <String, DeviceTrack>{};
+  final onTheGo = <DeviceTrack>[];
   List<int>? gains;
   bool? gapless;
   double? volumeCap;
@@ -920,7 +998,7 @@ class _LibraryStub implements DeviceLibrary {
   @override
   Future<List<DeviceTrack>> songs({required LibraryPage page}) async {
     pages.add(page);
-    return [
+    final tracks = [
       for (
         var index = page.offset;
         index < songCount && index < page.offset + page.limit;
@@ -933,7 +1011,25 @@ class _LibraryStub implements DeviceLibrary {
           durationMs: 65000,
         ),
     ];
+    catalog.addEntries(tracks.map((track) => MapEntry(track.id, track)));
+    return tracks;
   }
+
+  @override
+  Future<List<DevicePlaylist>> playlists() async => [];
+
+  @override
+  Future<List<DeviceTrack>> onTheGoTracks() async => List.of(onTheGo);
+
+  @override
+  Future<int> appendOnTheGo({required List<String> trackIds}) async {
+    final tracks = await tracksByIds(ids: trackIds);
+    onTheGo.addAll(tracks);
+    return tracks.length;
+  }
+
+  @override
+  Future<void> clearOnTheGo() async => onTheGo.clear();
 
   @override
   Future<PlayerEventSubscription> subscribePlayer() async =>

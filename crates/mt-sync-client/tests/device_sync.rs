@@ -278,6 +278,120 @@ async fn full_sync_publishes_albums_skips_duplicates_and_returns_plays() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn on_the_go_retries_before_ack_and_preserves_later_additions() {
+    use mt_db::device::DeviceStore;
+
+    let desktop = desktop();
+    let (alpha, _) = add_track(&desktop, 1, "Alpha", 1, false);
+    let (beta, _) = add_track(&desktop, 2, "Beta", 1, false);
+    let (server, phone) = pair(&desktop).await;
+    let library = library_root(&phone.db);
+    let run_sync = || {
+        sync_device(
+            &phone.client,
+            &phone.db,
+            &library,
+            &phone.session,
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+    };
+    run_sync().await.expect("populate the phone");
+    let db = mt_db::open_device(&phone.db).expect("open the phone library");
+    let store = DeviceStore::new(&db);
+    let tracks = [beta.to_string(), alpha.to_string(), beta.to_string()];
+    assert_eq!(store.append_on_the_go(&tracks).expect("add to draft"), 3);
+    let id = store
+        .stage_on_the_go()
+        .expect("stage the upload")
+        .expect("nonempty draft");
+    let events = device::pending_events(&db, 100).expect("read the staged event");
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0].payload.tracks.as_deref(),
+        Some([beta, alpha, beta].as_slice())
+    );
+
+    // The desktop commits the event but the phone doesn't persist the reply.
+    let started = phone
+        .client
+        .begin(&BeginRequest {
+            device_id: phone.session.device_id,
+            schema_v: device::DEVICE_ROW_FORMAT,
+            capacity_bytes: phone.session.storage.capacity_bytes,
+            free_bytes: phone.session.storage.free_bytes,
+            reserve_bytes: phone.session.storage.reserve_bytes,
+            audio_bytes: None,
+            track_count: 2,
+            last_plan_id: None,
+        })
+        .await
+        .expect("begin the interrupted session");
+    assert_eq!(
+        phone
+            .client
+            .send_events(&started.session, &events)
+            .await
+            .expect("desktop acknowledgement"),
+        [id],
+    );
+    phone
+        .client
+        .end_session(&started.session)
+        .await
+        .expect("interrupt the session");
+    assert_eq!(
+        store.on_the_go_ids().expect("draft before acknowledgement"),
+        tracks
+    );
+    store
+        .append_on_the_go(&[alpha.to_string()])
+        .expect("add a later track");
+    drop(db);
+
+    let retry = run_sync().await.expect("retry the same snapshot");
+    assert_eq!(retry.events_acked, 1);
+    let db = mt_db::open_device(&phone.db).expect("reopen the phone");
+    assert_eq!(
+        DeviceStore::new(&db)
+            .on_the_go_ids()
+            .expect("draft after acknowledgement"),
+        [alpha.to_string()]
+    );
+    let desktop_db = mt_db::open_desktop(&desktop.db).expect("open the desktop");
+    let saved: Vec<String> = desktop_db
+        .prepare(
+            "SELECT i.track_id FROM playlist_items i JOIN playlists p ON p.id = i.playlist_id
+                  WHERE p.name = 'On-The-Go 1' ORDER BY i.position",
+        )
+        .expect("read the playlist")
+        .query_map([], |row| row.get(0))
+        .expect("read the tracks")
+        .collect::<rusqlite::Result<_>>()
+        .expect("read track IDs");
+    assert_eq!(saved, tracks);
+    let count_playlists = || {
+        desktop_db
+            .query_row(
+                "SELECT count(*) FROM playlists WHERE kind = 'otg'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .expect("count the desktop playlists")
+    };
+    assert_eq!(count_playlists(), 1);
+    run_sync().await.expect("upload the later addition");
+    assert!(
+        DeviceStore::new(&db)
+            .on_the_go_ids()
+            .expect("final draft")
+            .is_empty()
+    );
+    assert_eq!(count_playlists(), 2);
+    server.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn cancel_keeps_finished_albums_and_the_next_sync_fetches_only_the_rest() {
     let desktop = desktop();
     add_track(&desktop, 1, "Alpha", 1, false);

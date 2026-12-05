@@ -149,6 +149,45 @@ void main() {
     expect(presses, 0);
   });
 
+  testWidgets(
+    '600 ms centre hold takes the long action without a short press',
+    (tester) async {
+      var taps = 0;
+      var holds = 0;
+      await tester.pumpWidget(
+        _app(
+          ClickWheel(
+            screen: PodScreen.songs,
+            onCentre: () => taps++,
+            onCentreHold: () => holds++,
+          ),
+        ),
+      );
+      final center = tester.getCenter(_surface());
+      final hold = await tester.startGesture(center);
+      await tester.pump(const Duration(milliseconds: 599));
+      expect(holds, 0);
+      await tester.pump(const Duration(milliseconds: 1));
+      expect(holds, 1);
+      await hold.up();
+      expect(taps, 0);
+
+      final drag = await tester.startGesture(center);
+      await drag.moveBy(const Offset(24, 0));
+      await tester.pump(const Duration(milliseconds: 700));
+      await drag.up();
+      expect((taps, holds), (0, 1));
+
+      final cancelled = await tester.startGesture(center);
+      await cancelled.cancel();
+      await tester.pump(const Duration(milliseconds: 700));
+      expect((taps, holds), (0, 1));
+
+      await tester.tapAt(center);
+      expect((taps, holds), (1, 1));
+    },
+  );
+
   testWidgets('labels follow screen and playback context', (tester) async {
     for (final (screen, playing, centre, hint) in [
       (PodScreen.menu, false, 'SELECT', 'BROWSE'),

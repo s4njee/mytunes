@@ -36,6 +36,9 @@ abstract class DeviceLibrary implements RustOpaqueInterface {
   /// Scan initials in the exact page order, only when requested by a fast wheel scroll.
   Future<List<AlphabetAnchor>> alphabetAnchors({required AlphabetList list});
 
+  /// Append the selected track or album's ordered tracks to On-The-Go.
+  Future<int> appendOnTheGo({required List<String> trackIds});
+
   /// Return each credited artist once, with their track count.
   Future<List<DeviceArtist>> artists();
 
@@ -60,6 +63,9 @@ abstract class DeviceLibrary implements RustOpaqueInterface {
     AlbumId? album,
   });
 
+  /// Clear the editable On-The-Go draft without altering an in-flight snapshot.
+  Future<void> clearOnTheGo();
+
   /// Close the database and stop the audio worker off the Dart isolate.
   Future<void> close();
 
@@ -81,6 +87,9 @@ abstract class DeviceLibrary implements RustOpaqueInterface {
 
   /// Play the next queue item.
   Future<void> next();
+
+  /// List the phone's editable On-The-Go draft in append order.
+  Future<List<DeviceTrack>> onTheGoTracks();
 
   /// Pause the current track.
   Future<void> pause();

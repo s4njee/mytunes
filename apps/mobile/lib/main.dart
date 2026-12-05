@@ -172,6 +172,11 @@ class _LibraryHomeState extends State<_LibraryHome>
   PodScreen? _playbackError;
   Object? _openingBrowse;
   Object? _browseError;
+  Object? _onTheGoFeedbackEntry;
+  int? _onTheGoFlashIndex;
+  String? _onTheGoFeedback;
+  Timer? _onTheGoFlashTimer;
+  bool _onTheGoWriting = false;
   final _alphabetSpin = AlphabetSpin();
   final _pagedAlphabet = <AlphabetList, Future<List<AlphabetAnchor>>>{};
   MusicBrowsePage? _indexedPage;
@@ -848,6 +853,111 @@ class _LibraryHomeState extends State<_LibraryHome>
     return index < _queue.length ? _queue[index] : null;
   }
 
+  VoidCallback? _centreHoldAction(PodNavigationState navigation, int count) {
+    if (widget.library == null || count == 0 || navigation.transitioning) {
+      return null;
+    }
+    final index = navigation.selection.clamp(0, count - 1);
+    final page = navigation.payload as MusicBrowsePage?;
+    final Future<List<DeviceTrack>> Function(DeviceLibrary)? load =
+        switch (navigation.screen) {
+          PodScreen.songs => (_) async => [?await _songs.itemAt(index)],
+          PodScreen.albums => (library) async {
+            final album = await _albums.itemAt(index);
+            return album == null ? [] : library.albumTracks(id: album.id);
+          },
+          PodScreen.queue => (_) async => [_queue[index]],
+          PodScreen.browse when page != null && index < page.trackCount => (
+            _,
+          ) async => [page.tracks![index]],
+          PodScreen.browse when page != null && page.tracks == null =>
+            switch (page.rows[index].albumTracks) {
+              final loadTracks? => (_) => loadTracks(),
+              null => null,
+            },
+          _ => null,
+        };
+    return load == null
+        ? null
+        : () => unawaited(_addOnTheGo(navigation, index, load));
+  }
+
+  Future<void> _addOnTheGo(
+    PodNavigationState navigation,
+    int index,
+    Future<List<DeviceTrack>> Function(DeviceLibrary) load,
+  ) async {
+    if (_onTheGoWriting || !navigation.mounted || navigation.transitioning) {
+      return;
+    }
+    _onTheGoWriting = true;
+    final entry = navigation.entryKey;
+    final page = navigation.payload as MusicBrowsePage?;
+    try {
+      final library = await widget.library!;
+      final tracks = await load(library);
+      if (tracks.isEmpty) return;
+      final added = await library.appendOnTheGo(
+        trackIds: tracks.map((track) => track.id).toList(growable: false),
+      );
+      if (added == 0 || !mounted) return;
+      if (page?.onTheGo == true) {
+        final updated = await library.onTheGoTracks();
+        if (mounted) {
+          setState(
+            () => page!.tracks!
+              ..clear()
+              ..addAll(updated),
+          );
+        }
+      }
+      if (mounted && navigation.mounted && navigation.entryKey == entry) {
+        _showOnTheGoFeedback(entry, 'Added to On-The-Go', index: index);
+        unawaited(HapticFeedback.mediumImpact());
+      }
+    } catch (_) {
+      if (mounted) _showOnTheGoFeedback(entry, 'Could not add to On-The-Go');
+    } finally {
+      _onTheGoWriting = false;
+    }
+  }
+
+  void _showOnTheGoFeedback(Object entry, String message, {int? index}) {
+    _onTheGoFlashTimer?.cancel();
+    setState(() {
+      _onTheGoFeedbackEntry = entry;
+      _onTheGoFeedback = message;
+      _onTheGoFlashIndex = index;
+    });
+    _onTheGoFlashTimer = Timer(const Duration(milliseconds: 500), () {
+      setState(() {
+        _onTheGoFeedback = null;
+        _onTheGoFlashIndex = null;
+        _onTheGoFeedbackEntry = null;
+      });
+    });
+  }
+
+  Future<void> _clearOnTheGo(PodNavigationState navigation) async {
+    if (_onTheGoWriting) return;
+    final entry = navigation.entryKey;
+    final page = navigation.payload as MusicBrowsePage;
+    _onTheGoWriting = true;
+    try {
+      await (await widget.library!).clearOnTheGo();
+      if (!mounted) return;
+      setState(() => page.tracks!.clear());
+      if (navigation.mounted && navigation.entryKey == entry) {
+        navigation.pop();
+        navigation.select(0);
+      }
+    } catch (_) {
+      if (mounted) _showOnTheGoFeedback(entry, 'Could not clear On-The-Go');
+    } finally {
+      _onTheGoWriting = false;
+    }
+  }
+
   String _modeLabel(Enum mode) =>
       mode.name[0].toUpperCase() + mode.name.substring(1);
 
@@ -928,10 +1038,17 @@ class _LibraryHomeState extends State<_LibraryHome>
         final page = navigation.payload as MusicBrowsePage?;
         if (page == null || page.count == 0) return null;
         if (page.tracks != null) {
+          if (page.canClear && navigation.selection == page.trackCount) {
+            return () => navigation.push(PodScreen.clearOnTheGo, payload: page);
+          }
           return () => unawaited(_playSelection(navigation));
         }
         final row = page.rows[navigation.selection.clamp(0, page.count - 1)];
         return () => unawaited(_openBrowse(navigation, (_) => row.open()));
+      case PodScreen.clearOnTheGo:
+        return navigation.selection == 0
+            ? navigation.pop
+            : () => unawaited(_clearOnTheGo(navigation));
       case PodScreen.settings:
         return () {
           switch (navigation.selection) {
@@ -994,6 +1111,7 @@ class _LibraryHomeState extends State<_LibraryHome>
         PodScreen.albums => counts?.albums ?? 0,
         PodScreen.songs => counts?.songs ?? 0,
         PodScreen.queue => _queue.length,
+        PodScreen.clearOnTheGo => 2,
         _ => 0,
       };
 
@@ -1091,6 +1209,8 @@ class _LibraryHomeState extends State<_LibraryHome>
     final library = widget.library;
     final navigation = context.findAncestorStateOfType<PodNavigationState>()!;
     final entry = PodNavigationState.entryKeyOf(context);
+    final feedback = entry == _onTheGoFeedbackEntry ? _onTheGoFeedback : null;
+    final flashIndex = feedback == null ? null : _onTheGoFlashIndex;
     void select(int index) {
       if (navigation.entryKey == entry) {
         _resetAlphabet();
@@ -1197,26 +1317,48 @@ class _LibraryHomeState extends State<_LibraryHome>
       PodScreen.browse when page != null => PodDisplay(
         eyebrow: page.title,
         metadata:
+            feedback ??
             browseStatus ??
             (_playbackError == screen
                 ? 'Could not play song'
                 : _countLabel(
-                    page.count,
+                    page.tracks == null ? page.count : page.trackCount,
                     page.tracks == null ? 'item' : 'song',
                   )),
         body: MusicBrowseList(
           page: page,
           selection: selection,
+          flashIndex: flashIndex,
           onSelect: select,
           onActivate: activate,
         ),
       ),
       PodScreen.browse => const SizedBox.shrink(),
+      PodScreen.clearOnTheGo => PodDisplay(
+        eyebrow: 'On-The-Go',
+        metadata: feedback ?? '',
+        body: PodStack(
+          children: [
+            const PodMessage(
+              title: 'Clear the playlist?',
+              body: 'Songs stay in your library.',
+            ),
+            PodChoices(
+              choices: const ['Keep Playlist', 'Clear Playlist'],
+              selection: selection,
+              onSelect: select,
+              onActivate: activate,
+            ),
+          ],
+        ),
+      ),
       PodScreen.albums => PodDisplay(
         eyebrow: 'Albums',
-        metadata: _playbackError == screen
-            ? 'Could not play album'
-            : _countLabel(counts?.albums ?? 0, 'album'),
+        metadata:
+            feedback ??
+            (_playbackError == screen
+                ? 'Could not play album'
+                : _countLabel(counts?.albums ?? 0, 'album')),
         body: library == null
             ? const SizedBox.shrink()
             : AlbumsGrid(
@@ -1224,26 +1366,30 @@ class _LibraryHomeState extends State<_LibraryHome>
                 albums: _albums,
                 count: counts?.albums ?? 0,
                 selection: selection,
+                flashIndex: flashIndex,
                 onSelect: select,
                 onActivate: activate,
               ),
       ),
       PodScreen.songs => PodDisplay(
         eyebrow: 'Songs',
-        metadata: _playbackError == screen
-            ? 'Could not play song'
-            : _countLabel(counts?.songs ?? 0, 'song'),
+        metadata:
+            feedback ??
+            (_playbackError == screen
+                ? 'Could not play song'
+                : _countLabel(counts?.songs ?? 0, 'song')),
         body: SongsList(
           songs: _songs,
           count: counts?.songs ?? 0,
           selection: selection,
+          flashIndex: flashIndex,
           onSelect: select,
           onActivate: activate,
         ),
       ),
       PodScreen.queue => PodDisplay(
         eyebrow: 'Queue',
-        metadata: _countLabel(_queue.length, 'track'),
+        metadata: feedback ?? _countLabel(_queue.length, 'track'),
         body: WheelList(
           count: _queue.length,
           selection: selection,
@@ -1254,6 +1400,7 @@ class _LibraryHomeState extends State<_LibraryHome>
             number: index + 1,
             total: _queue.length,
             selected: index == selection,
+            flash: flashIndex == index,
             current: index == _queueIndex,
             onSelect: () => select(index),
             onActivate: () => activate(index),
@@ -1331,6 +1478,7 @@ class _LibraryHomeState extends State<_LibraryHome>
     _saveTimer?.cancel();
     _syncDoneTimer?.cancel();
     _alphabetHide?.cancel();
+    _onTheGoFlashTimer?.cancel();
     _alphabetSpin.reset();
     _sync?.dispose();
     unawaited(_playerEvents?.cancel());
@@ -1374,6 +1522,7 @@ class _LibraryHomeState extends State<_LibraryHome>
             _screen = switch (screen) {
               PodScreen.pair ||
               PodScreen.sync ||
+              PodScreen.clearOnTheGo ||
               PodScreen.browse => PodScreen.menu,
               PodScreen.shuffleSetting ||
               PodScreen.repeatSetting => PodScreen.settings,
@@ -1407,20 +1556,23 @@ class _LibraryHomeState extends State<_LibraryHome>
             final now = navigation.screen == PodScreen.nowPlaying;
             final equalizer = navigation.screen == PodScreen.equalizer;
             final hasQueue = _queue.isNotEmpty;
+            final browse = navigation.payload as MusicBrowsePage?;
+            final browseChoice =
+                navigation.screen == PodScreen.browse &&
+                (browse?.tracks == null ||
+                    (browse!.canClear &&
+                        navigation.selection == browse.trackCount));
             final bands = EqualizerSettings.frequencies;
             return ClickWheel(
               screen: navigation.screen,
               playing: _playing,
-              centreLabel:
-                  navigation.screen == PodScreen.browse &&
-                      (navigation.payload as MusicBrowsePage?)?.tracks == null
-                  ? 'SELECT'
-                  : null,
+              centreLabel: browseChoice ? 'SELECT' : null,
               eqBand: equalizer && navigation.selection < bands.length
                   ? bands[navigation.selection]
                   : null,
               onMenu: navigation.pop,
               onCentre: _centreAction(navigation, counts),
+              onCentreHold: _centreHoldAction(navigation, count),
               onPrevious: hasQueue ? () => _skip(forward: false) : null,
               onNext: hasQueue ? () => _skip(forward: true) : null,
               onPlayPause: hasQueue ? _toggle : null,

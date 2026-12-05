@@ -24,6 +24,7 @@ class ClickWheel extends StatefulWidget {
     this.onNext,
     this.onPlayPause,
     this.onCentre,
+    this.onCentreHold,
     this.centreLabel,
     this.hint,
   });
@@ -40,6 +41,7 @@ class ClickWheel extends StatefulWidget {
   final VoidCallback? onNext;
   final VoidCallback? onPlayPause;
   final VoidCallback? onCentre;
+  final VoidCallback? onCentreHold;
 
   /// Replaces the screen's centre label (for flows outside the library, such
   /// as pairing and syncing).
@@ -62,6 +64,7 @@ class _ClickWheelState extends State<ClickWheel> {
   _Button? _pressed;
   Offset _down = Offset.zero;
   bool _tapCancelled = false;
+  Timer? _centreHold;
   WheelDetents? _drag;
   double _rotation = 0;
 
@@ -74,6 +77,14 @@ class _ClickWheelState extends State<ClickWheel> {
     _down = position;
     _pressed = button;
     _tapCancelled = false;
+    final hold = widget.onCentreHold;
+    if (button == _Button.centre && hold != null) {
+      _centreHold = Timer(const Duration(milliseconds: 600), () {
+        if (_pointer != event.pointer || _tapCancelled) return;
+        _tapCancelled = true;
+        hold();
+      });
+    }
     if (button == null) {
       setState(() => _drag = WheelDetents(wheelAngle(position)));
     }
@@ -104,6 +115,7 @@ class _ClickWheelState extends State<ClickWheel> {
             shortestWheelDelta(wheelAngle(_down), wheelAngle(position)).abs() >
                 _buttonDragDegrees)) {
       _tapCancelled = true;
+      _centreHold?.cancel();
     }
   }
 
@@ -119,6 +131,7 @@ class _ClickWheelState extends State<ClickWheel> {
   }
 
   void _finishPointer() {
+    _centreHold?.cancel();
     _pointer = null;
     _pressed = null;
     if (_drag != null) {
@@ -130,6 +143,9 @@ class _ClickWheelState extends State<ClickWheel> {
   @override
   void didUpdateWidget(ClickWheel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.screen != widget.screen || widget.onCentreHold == null) {
+      _centreHold?.cancel();
+    }
     if (oldWidget.screen != widget.screen) {
       _pointer = null;
       _pressed = null;
@@ -140,6 +156,12 @@ class _ClickWheelState extends State<ClickWheel> {
         });
       }
     }
+  }
+
+  @override
+  void dispose() {
+    _centreHold?.cancel();
+    super.dispose();
   }
 
   VoidCallback? _action(_Button button) => switch (button) {
@@ -162,6 +184,7 @@ class _ClickWheelState extends State<ClickWheel> {
   String get _screenCentreLabel => switch (widget.screen) {
     PodScreen.menu ||
     PodScreen.music ||
+    PodScreen.clearOnTheGo ||
     PodScreen.settings ||
     PodScreen.shuffleSetting ||
     PodScreen.repeatSetting => 'SELECT',
@@ -180,15 +203,17 @@ class _ClickWheelState extends State<ClickWheel> {
   };
 
   Widget _button(_Button button, String label, Widget child) {
-    final enabled = _action(button) != null;
+    final canTap = _action(button) != null;
+    final onLongPress = button == _Button.centre ? widget.onCentreHold : null;
     return Positioned.fromRect(
       rect: button.bounds,
       child: Semantics(
         button: true,
-        enabled: enabled,
+        enabled: canTap || onLongPress != null,
         excludeSemantics: true,
         label: label,
-        onTap: enabled ? () => _press(button) : null,
+        onTap: canTap ? () => _press(button) : null,
+        onLongPress: onLongPress,
         child: child,
       ),
     );

@@ -14,6 +14,8 @@ fn device_migration_creates_the_local_library_and_groups_compilations() {
         "albums",
         "artwork",
         "events",
+        "on_the_go_items",
+        "on_the_go_upload",
         "playlist_items",
         "playlists",
         "state",
@@ -22,7 +24,7 @@ fn device_migration_creates_the_local_library_and_groups_compilations() {
         "tracks",
     ];
     let mut query = db
-        .prepare("SELECT name FROM sqlite_schema WHERE type IN ('table', 'view') ORDER BY name")
+        .prepare("SELECT name FROM sqlite_schema WHERE type IN ('table', 'view') AND name NOT GLOB 'sqlite_*' ORDER BY name")
         .unwrap();
     let objects = query
         .query_map([], |row| row.get::<_, String>(0))
@@ -157,6 +159,69 @@ fn newer_device_schema_is_rejected_without_overwriting_its_version() {
     ));
     let db = Connection::open(path).unwrap();
     assert_eq!(version(&db), newer);
+}
+
+#[test]
+fn on_the_go_snapshots_keep_repeats_and_clear_only_acknowledged_rows() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("device.sqlite");
+    let db = open_device(&path).unwrap();
+    let first = Uuid::now_v7().to_string();
+    let second = Uuid::now_v7().to_string();
+    for (index, id) in [&first, &second].into_iter().enumerate() {
+        db.execute(
+            "INSERT INTO tracks (id, rel_path) VALUES (?1, ?2)",
+            [id, &format!("music/{index}.wav")],
+        )
+        .unwrap();
+    }
+    let store = DeviceStore::new(&db);
+    assert_eq!(store.stage_on_the_go().unwrap(), None);
+    assert_eq!(
+        store
+            .append_on_the_go(&[
+                first.clone(),
+                "unknown".into(),
+                first.clone(),
+                second.clone()
+            ])
+            .unwrap(),
+        3
+    );
+    let upload = store.stage_on_the_go().unwrap().unwrap();
+    let snapshot = store.pending_events(10).unwrap().remove(0);
+    assert_eq!(snapshot.event_id, upload);
+    assert_eq!(snapshot.kind, DeviceEventKind::OnTheGo);
+    assert_eq!(snapshot.payload["otg_id"], json!(upload.to_string()));
+    assert_eq!(snapshot.payload["tracks"], json!([first, first, second]));
+    assert_eq!(store.on_the_go_ids().unwrap().len(), 3);
+
+    // Clearing an already staged draft does not reuse its row positions.
+    assert_eq!(store.clear_on_the_go().unwrap(), 3);
+    assert_eq!(
+        store
+            .append_on_the_go(std::slice::from_ref(&second))
+            .unwrap(),
+        1
+    );
+    drop(db);
+    let db = open_device(&path).unwrap();
+    let store = DeviceStore::new(&db);
+    assert_eq!(store.stage_on_the_go().unwrap(), Some(upload));
+    assert_eq!(store.pending_events(10).unwrap(), [snapshot]);
+    assert_eq!(store.acknowledge_events(&[Uuid::now_v7()]).unwrap(), 0);
+    assert_eq!(store.acknowledge_events(&[upload]).unwrap(), 1);
+    assert_eq!(
+        store.on_the_go_ids().unwrap(),
+        std::slice::from_ref(&second)
+    );
+
+    let next_upload = store.stage_on_the_go().unwrap().unwrap();
+    assert_ne!(next_upload, upload);
+    assert_eq!(store.acknowledge_events(&[upload]).unwrap(), 0);
+    assert_eq!(store.on_the_go_ids().unwrap(), [second]);
+    assert_eq!(store.acknowledge_events(&[next_upload]).unwrap(), 1);
+    assert!(store.on_the_go_ids().unwrap().is_empty());
 }
 
 #[test]

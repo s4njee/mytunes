@@ -9,6 +9,7 @@ enum PodScreen {
   menu,
   music,
   browse,
+  clearOnTheGo,
   settings,
   shuffleSetting,
   repeatSetting,

@@ -638,6 +638,7 @@ _Run checklist and evidence: [M4 physical Wi-Fi exit run](docs/measurements/m4-w
   - AC1: On any track or album row, a **centre long-press (≥ 600 ms)** adds it to On-The-Go, with a visual flash on the row and a haptic.
   - AC2: Music ▸ Playlists ▸ On-The-Go lists it. It can be cleared ("Clear Playlist" row → confirm).
   - AC3: On sync it is uploaded as an OTG event, becomes desktop playlist "On-The-Go 1, 2, …", and the phone's OTG is cleared after ack 🧪.
+  - _Progress 2026-12-05: A 600 ms centre hold adds the selected track or album, flashes its row and gives haptic feedback. Music ▸ Playlists ▸ On-The-Go shows the ordered draft and offers a confirmed Clear Playlist action that leaves the source songs intact. The native sync client retries the same snapshot and clears only the acknowledged prefix. Flutter tests cover holds, feedback and confirmation. A TLS integration test covers desktop playlist creation, a lost reply, ordered repeats and preserving additions made after the snapshot. On-device UI verification and hosted CI remain open._
 - [ ] **E10.S4 Settings.** As a user, I want device settings so that I can tailor the player.
   - AC1: Settings rows (status-row style): Theme (System / Dark / Light), Shuffle, Repeat, Sound Check (On/Off), EQ preset (list), Volume limit, Clicker (Sound / Haptic / Both / Off), Gapless, About (version, library counts, desktop name, last sync, licence and source link), Unpair.
   - AC2: All persist and apply immediately 🧪.

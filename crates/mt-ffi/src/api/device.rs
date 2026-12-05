@@ -385,6 +385,33 @@ impl DeviceLibrary {
         )
     }
 
+    /// List the phone's editable On-The-Go draft in append order.
+    pub fn on_the_go_tracks(&self) -> Result<Vec<DeviceTrack>> {
+        self.rows(
+            &format!(
+                "SELECT {TRACK_FIELDS} FROM on_the_go_items o
+                 JOIN tracks t ON t.id = o.track_id ORDER BY o.position"
+            ),
+            [],
+            read_track,
+        )
+    }
+
+    /// Append the selected track or album's ordered tracks to On-The-Go.
+    pub fn append_on_the_go(&self, track_ids: Vec<String>) -> Result<u32> {
+        let db = self.connection()?;
+        Ok(u32::try_from(
+            DeviceStore::new(&db).append_on_the_go(&track_ids)?,
+        )?)
+    }
+
+    /// Clear the editable On-The-Go draft without altering an in-flight snapshot.
+    pub fn clear_on_the_go(&self) -> Result<()> {
+        let db = self.connection()?;
+        DeviceStore::new(&db).clear_on_the_go()?;
+        Ok(())
+    }
+
     /// Return playlists and folders in their stored order.
     pub fn playlists(&self) -> Result<Vec<DevicePlaylist>> {
         self.rows(
