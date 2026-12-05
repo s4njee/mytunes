@@ -4,6 +4,7 @@ const icons = {
   phone: "M7 3h10a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm3 15h4",
   clock: "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Zm0-14v5l3 2",
   playlist: "M4 6h16M4 11h12M4 16h8m5-2 4 3-4 3Z",
+  folder: "M3 6h7l2 2h9v11H3z",
   search: "M10.5 17a6.5 6.5 0 1 0 0-13 6.5 6.5 0 0 0 0 13ZM16 16l4 4",
   browse: "M4 5h16v14H4zM9.3 5v14m5.4-14v14",
   add: "M12 5v14M5 12h14",

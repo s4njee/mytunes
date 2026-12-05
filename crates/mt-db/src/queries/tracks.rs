@@ -262,6 +262,8 @@ pub struct ViewTrack {
     pub duration_ms: u64,
     /// File size, or zero if unknown.
     pub size_bytes: u64,
+    /// Stored entry position when opened from a playlist.
+    pub playlist_position: Option<i64>,
     genre: Option<String>,
     artist: Option<String>,
     compilation: bool,
@@ -398,9 +400,16 @@ impl LibraryQueries<'_> {
         sort: Option<TrackSort>,
         filter: TrackFilter<'_>,
     ) -> Result<Vec<ViewTrack>, QueryError> {
+        let position = if filter.playlist.is_some() {
+            "playlist_items.position"
+        } else {
+            "NULL"
+        };
         self.ordered_tracks(
-            "tracks.id, tracks.rowid, tracks.duration_ms, tracks.size_bytes,
-             tracks.genre, tracks.artist, tracks.compilation, tracks.album",
+            &format!(
+                "tracks.id, tracks.rowid, tracks.duration_ms, tracks.size_bytes,
+                 tracks.genre, tracks.artist, tracks.compilation, tracks.album, {position}"
+            ),
             sort,
             TrackSearch::All,
             filter,
@@ -420,6 +429,7 @@ impl LibraryQueries<'_> {
                     artist: row.get(5)?,
                     compilation: row.get(6)?,
                     album: row.get(7)?,
+                    playlist_position: row.get(8)?,
                 })
             },
         )

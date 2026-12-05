@@ -6,6 +6,7 @@ mod database;
 mod desktop;
 pub mod device;
 mod import;
+pub mod playlists;
 pub mod queries;
 #[cfg(feature = "device-seeding")]
 pub mod seed;

@@ -44,6 +44,12 @@ export const commands = {
 	trackReveal: (id: TrackId, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("track_reveal", { id }, options)),
 	/**  Remove selected positions from a current library view. */
 	tracksRemove: (viewId: string, indexes: number[], trashFiles: boolean, options?: InvokeOptions) => typedError<RemovalOutcome, AppError>(__TAURI_INVOKE("tracks_remove", { viewId, indexes, trashFiles }, options)),
+	/**  List playlist sources in sibling order. */
+	playlistList: (options?: InvokeOptions) => typedError<PlaylistNode_Serialize[], AppError>(__TAURI_INVOKE("playlist_list", undefined, options)),
+	/**  Edit a playlist or folder and invalidate its track views. */
+	playlistEdit: (edit: PlaylistEdit_Deserialize, options?: InvokeOptions) => typedError<PlaylistEditOutcome_Serialize, AppError>(__TAURI_INVOKE("playlist_edit", { edit }, options)),
+	/**  Resolve selected snapshot rows to the track IDs carried in a drag payload. */
+	viewTrackIds: (viewId: string, indexes: number[], options?: InvokeOptions) => typedError<TrackId[], AppError>(__TAURI_INVOKE("view_track_ids", { viewId, indexes }, options)),
 	/**  Subscribe to the current transport snapshot and subsequent player events. */
 	subscribePlayer: (channel: Channel<PlayerEvent_Deserialize>, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("subscribe_player", { channel }, options)),
 	/**  Subscribe to library scan progress. */
@@ -105,7 +111,11 @@ maximum: number } |
 /**  Opening, decoding, or controlling the player failed. */
 { kind: "playback" } |
 /**  A desktop service could not handle the request. */
-{ kind: "unavailable" };
+{ kind: "unavailable" } |
+/**  The playlist edit is not valid for the current source. */
+{ kind: "playlist";
+/**  Short explanation the user can act on. */
+message: string };
 
 /**  Browser options in genre, artist and album order. */
 export type BrowserFacets = {
@@ -434,8 +444,107 @@ export type PlayerState =
 /**  An error interrupted playback. */
 "error";
 
+/**
+ *  A desktop playlist edit. Membership edits refer to the displayed snapshot
+ *  positions where two rows can represent the same track.
+ */
+export type PlaylistEdit = PlaylistEdit_Serialize | PlaylistEdit_Deserialize;
+
+/**  The library generation and any newly created playlist. */
+export type PlaylistEditOutcome = PlaylistEditOutcome_Serialize | PlaylistEditOutcome_Deserialize;
+
+/**  The library generation and any newly created playlist. */
+export type PlaylistEditOutcome_Deserialize = {
+	/**  The updated library generation. */
+	revision: number,
+	/**  The ID returned by Create. */
+	created?: PlaylistId | null,
+};
+
+/**  The library generation and any newly created playlist. */
+export type PlaylistEditOutcome_Serialize = {
+	/**  The updated library generation. */
+	revision: number,
+	/**  The ID returned by Create. */
+	created: PlaylistId | null,
+};
+
+/**
+ *  A desktop playlist edit. Membership edits refer to the displayed snapshot
+ *  positions where two rows can represent the same track.
+ */
+export type PlaylistEdit_Deserialize =
+/**  Add a playlist or folder, optionally inside a folder. */
+{ kind: "create"; name: string; folder: boolean; parent_id?: PlaylistId | null } |
+/**  Change a source's name. */
+{ kind: "rename"; id: PlaylistId; name: string } |
+/**  Remove a source without removing library tracks. */
+{ kind: "delete"; id: PlaylistId } |
+/**  Add tracks to the end of a source. */
+{ kind: "append"; id: PlaylistId; tracks: TrackId[] } |
+/**  Remove selected rows from their playlist only. */
+{ kind: "remove"; view_id: string; indexes: number[] } |
+/**  Move selected rows before another row or to the end. */
+{ kind: "reorder"; view_id: string; indexes: number[]; before?: number | null };
+
+/**
+ *  A desktop playlist edit. Membership edits refer to the displayed snapshot
+ *  positions where two rows can represent the same track.
+ */
+export type PlaylistEdit_Serialize =
+/**  Add a playlist or folder, optionally inside a folder. */
+{ kind: "create"; name: string; folder: boolean; parent_id: PlaylistId | null } |
+/**  Change a source's name. */
+{ kind: "rename"; id: PlaylistId; name: string } |
+/**  Remove a source without removing library tracks. */
+{ kind: "delete"; id: PlaylistId } |
+/**  Add tracks to the end of a source. */
+{ kind: "append"; id: PlaylistId; tracks: TrackId[] } |
+/**  Remove selected rows from their playlist only. */
+{ kind: "remove"; view_id: string; indexes: number[] } |
+/**  Move selected rows before another row or to the end. */
+{ kind: "reorder"; view_id: string; indexes: number[]; before: number | null };
+
 /**  Stable public identifier of a library playlist. */
 export type PlaylistId = string;
+
+/**  A source shown in the desktop playlist tree. */
+export type PlaylistKind =
+/**  Listener-curated track order. */
+"manual" |
+/**  Playlist generated from rules. */
+"smart" |
+/**  Container with no tracks of its own. */
+"folder" |
+/**  An editable playlist copied from the phone. */
+"otg";
+
+/**  One node in the playlist hierarchy, keyed independently of its name. */
+export type PlaylistNode = PlaylistNode_Serialize | PlaylistNode_Deserialize;
+
+/**  One node in the playlist hierarchy, keyed independently of its name. */
+export type PlaylistNode_Deserialize = {
+	/**  Stable playlist identifier. */
+	id: PlaylistId,
+	/**  Display name. */
+	name: string,
+	/**  Playlist or folder behavior. */
+	kind: PlaylistKind,
+	/**  Immediate parent, absent for a root source. */
+	parent_id?: PlaylistId | null,
+};
+
+/**  One node in the playlist hierarchy, keyed independently of its name. */
+export type PlaylistNode_Serialize = {
+	/**  Stable playlist identifier. */
+	id: PlaylistId,
+	/**  Display name. */
+	name: string,
+	/**  Playlist or folder behavior. */
+	kind: PlaylistKind,
+	/**  Immediate parent, absent for a root source. */
+	parent_id: PlaylistId | null,
+};
 
 /**  Reply to a connectivity check between a UI and the core. */
 export type Pong = {

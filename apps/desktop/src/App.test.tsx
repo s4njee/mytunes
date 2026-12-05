@@ -10,14 +10,154 @@ import type {
   ViewSpec_Deserialize,
   WindowSettings_Serialize,
 } from "./bindings";
+import { playlistTrackMime } from "./library/playlistDrag";
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  // An in-flight view may close after the component unmounts. Keep the Tauri
+  // event mock installed until its pending IPC continuations have run.
+  await new Promise((resolve) => setTimeout(resolve, 0));
   clearMocks();
   delete document.documentElement.dataset.theme;
 });
 
 const emptyTotals = { duration_ms: 0, size_bytes: 0 };
+
+test("playlist folders open ordered views and accept a track drag", async () => {
+  const views = new Map<string, string[]>();
+  const tracks = ["Alpha", "Bravo"];
+  let members: string[] = [];
+  const nodes = [{ id: "folder", name: "Mixes", kind: "folder", parent_id: null as string | null }];
+  const edits: unknown[] = [];
+  mockIPC(
+    (command, args) => {
+      if (command === "window_settings_get") return { browser_visible: false };
+      if (command === "import_settings_get") return { copy_files: false, watched_folders: [] };
+      if (command === "sync_status_get")
+        return { enabled: false, running: false, port: null, error: null };
+      if (command === "sync_devices_list") return [];
+      if (command === "subscribe_player" || command === "subscribe_scan") return null;
+      if (command === "playlist_list") return [...nodes];
+      if (command === "playlist_edit") {
+        const { edit } = args as {
+          edit: {
+            kind: string;
+            name?: string;
+            folder?: boolean;
+            parent_id?: string;
+            tracks?: string[];
+          };
+        };
+        edits.push(edit);
+        if (edit.kind === "create") {
+          nodes.push({
+            id: "set",
+            name: edit.name ?? "",
+            kind: "manual",
+            parent_id: edit.parent_id ?? null,
+          });
+          return { revision: 1, created: "set" };
+        }
+        if (edit.kind === "append") members = [...members, ...(edit.tracks ?? [])];
+        if (edit.kind === "reorder") members = [...members].reverse();
+        return { revision: 2, created: null };
+      }
+      if (command === "view_open") {
+        const { spec } = args as { spec: ViewSpec_Deserialize };
+        const view = spec.source?.kind === "playlist" ? members : tracks;
+        const id = String(views.size + 1);
+        views.set(id, view);
+        return { view_id: id, count: view.length, revision: 0, totals: emptyTotals };
+      }
+      if (command === "view_rows") {
+        const { viewId } = args as { viewId: string };
+        return (views.get(viewId) ?? []).map((title) => ({
+          id: title,
+          title,
+          rating: 0,
+          play_count: 0,
+          checked: true,
+        }));
+      }
+      if (command === "view_selection_stats") return { count: 2, totals: emptyTotals };
+      throw new Error(`unexpected command ${command}`);
+    },
+    { shouldMockEvents: true },
+  );
+  render(() => <App />);
+  await screen.findByRole("button", { name: "Alpha" });
+  fireEvent.click(await screen.findByRole("button", { name: "Mixes" }));
+  fireEvent.click(screen.getByRole("button", { name: "New Playlist or Folder…" }));
+  const editor = await screen.findByRole("dialog", { name: "New Playlist" });
+  expect(within(editor).getByLabelText<HTMLSelectElement>("Inside").value).toBe("folder");
+  fireEvent.input(within(editor).getByLabelText("Name"), { target: { value: "Set list" } });
+  const create = within(editor).getByRole<HTMLButtonElement>("button", { name: "Create" });
+  await waitFor(() => expect(create.disabled).toBe(false));
+  fireEvent.click(create);
+  await waitFor(() => {
+    expect(screen.getByRole("button", { name: "Set list" }).getAttribute("aria-current")).toBe(
+      "true",
+    );
+  });
+  expect(edits[0]).toEqual({
+    kind: "create",
+    name: "Set list",
+    folder: false,
+    parent_id: "folder",
+  });
+  await screen.findByText("No songs in this view");
+  fireEvent.click(screen.getByRole("button", { name: "Music" }));
+  const [alpha, bravo] = await waitFor(() => [
+    screen.getByRole("button", { name: "Alpha" }),
+    screen.getByRole("button", { name: "Bravo" }),
+  ]);
+  fireEvent.click(alpha);
+  await waitFor(() => expect(alpha.closest("tr")?.getAttribute("aria-selected")).toBe("true"));
+  fireEvent.click(bravo, { ctrlKey: true });
+  await waitFor(() => expect(bravo.closest("tr")?.getAttribute("aria-selected")).toBe("true"));
+
+  const values = new Map<string, string>();
+  const transfer = {
+    get types() {
+      return Array.from(values.keys());
+    },
+    getData: (key: string) => values.get(key) ?? "",
+    setData: (key: string, value: string) => values.set(key, value),
+  };
+  const dispatch = (target: Element, type: string) => {
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "dataTransfer", { value: transfer });
+    Object.defineProperty(event, "clientY", { value: -1 });
+    fireEvent(target, event);
+  };
+  const row = (control: Element) => {
+    const parent = control.closest("tr");
+    if (!parent) throw new Error("track row missing");
+    return parent;
+  };
+  dispatch(row(alpha), "dragstart");
+  expect(JSON.parse(values.get(playlistTrackMime) ?? "")).toMatchObject({
+    tracks: ["Alpha", "Bravo"],
+    indexes: [0, 1],
+  });
+  dispatch(screen.getByRole("button", { name: "Set list" }), "drop");
+  await waitFor(() =>
+    expect(edits[1]).toEqual({ kind: "append", id: "set", tracks: ["Alpha", "Bravo"] }),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Set list" }));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Set list" }).getAttribute("aria-current")).toBe(
+      "true",
+    ),
+  );
+  const playlistBravo = await screen.findByRole("button", { name: "Bravo" });
+  const playlistAlpha = await screen.findByRole("button", { name: "Alpha" });
+  fireEvent.click(playlistBravo);
+  await waitFor(() => expect(row(playlistAlpha).getAttribute("aria-selected")).toBe("false"));
+  dispatch(row(playlistBravo), "dragstart");
+  dispatch(row(playlistAlpha), "drop");
+  await waitFor(() => expect(edits[2]).toMatchObject({ kind: "reorder", indexes: [1], before: 0 }));
+});
 
 test("the LCD shows import progress and the library keeps the duplicate notice", async () => {
   let updates: Channel<ScanUpdate> | undefined;

@@ -8,6 +8,7 @@ pub mod events;
 mod import;
 mod media;
 mod playback;
+mod playlists;
 mod sync;
 mod tracks;
 
@@ -180,6 +181,9 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             tracks::track_set_checked,
             tracks::track_reveal,
             tracks::tracks_remove,
+            playlists::playlist_list,
+            playlists::playlist_edit,
+            playlists::view_track_ids,
             subscribe_player,
             subscribe_scan,
             subscribe_sync,

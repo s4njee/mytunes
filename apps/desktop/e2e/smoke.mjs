@@ -16,6 +16,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { checkPlaylistViews } from "./playlist-views.mjs";
 import { checkSyncViews } from "./sync-views.mjs";
 
 const exe = process.platform === "win32" ? ".exe" : "";
@@ -261,6 +262,7 @@ try {
   console.log(`window title: ${title}`);
   const message = await wd("GET", `${s}/element/${await find(".library-summary")}/text`);
   console.log(`library status: ${message}`);
+  await checkPlaylistViews({ sessionPath: s, wd, find, settings: saved });
   await checkSyncViews({ dbPath, sessionPath: s, wd, find, settings: saved });
   console.log(
     "Typed IPC, player subscription, restored layout and remote content protection passed",

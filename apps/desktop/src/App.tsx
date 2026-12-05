@@ -10,6 +10,8 @@ import {
   type PairingSheet as PairingSheetData,
   type PlayerAction,
   type PlayerEvent_Deserialize,
+  type PlaylistEdit_Deserialize as PlaylistEdit,
+  type PlaylistNode_Serialize as PlaylistNode,
   type ScanUpdate,
   type SelectionStats,
   type SyncProgress_Deserialize,
@@ -24,6 +26,11 @@ import { type FacetLabel, facetLabels } from "./library/ColumnBrowser";
 import { artUrl, LIBRARY_PAGE_SIZE, type LibraryPages, openLibraryPages } from "./library/ipc";
 import { LibraryWindow, type SourceGroup, type Track } from "./library/LibraryWindow";
 import { PairingSheet } from "./library/PairingSheet";
+import {
+  type ExistingPlaylist,
+  PlaylistDialog,
+  type PlaylistDraft,
+} from "./library/PlaylistDialog";
 import { SyncView } from "./library/SyncView";
 import { viewSummary } from "./library/viewSummary";
 
@@ -66,14 +73,42 @@ export function App() {
   const [syncStatus, setSyncStatus] = createSignal<SyncStatus_Serialize>();
   const [devices, setDevices] = createSignal<PairedDevice_Serialize[]>([]);
   const [onlineDevices, setOnlineDevices] = createSignal(new Set<string>());
-  // "Music", or the selected phone's stable device ID.
+  // Music, or the stable ID of a phone, playlist or folder.
   const [activeSource, setActiveSource] = createSignal("Music");
+  const [playlists, setPlaylists] = createSignal<PlaylistNode[]>([]);
+  const [playlistSort, setPlaylistSort] = createSignal<TrackSort>();
+  const activePlaylist = createMemo(() =>
+    playlists().find((playlist) => playlist.id === activeSource()),
+  );
+  const [playlistEditor, setPlaylistEditor] = createSignal<"create" | ExistingPlaylist>();
+  const [playlistBusy, setPlaylistBusy] = createSignal(false);
+  const [playlistError, setPlaylistError] = createSignal("");
   const [syncProgress, setSyncProgress] = createSignal<SyncProgress_Deserialize>();
   const activeDevice = createMemo(() => devices().find((device) => device.id === activeSource()));
   // undefined: sheet closed; null: the server could not start.
   const [pairing, setPairing] = createSignal<PairingSheetData | null>();
   const [pairedName, setPairedName] = createSignal<string>();
   const [pairingError, setPairingError] = createSignal<string>();
+  const playlistSources = createMemo(() => {
+    const groups = new Map<string | null, PlaylistNode[]>();
+    for (const item of playlists()) {
+      const group = groups.get(item.parent_id) ?? [];
+      group.push(item);
+      groups.set(item.parent_id, group);
+    }
+    const result: { item: PlaylistNode; depth: number }[] = [];
+    const seen = new Set<string>();
+    const add = (parent: string | null, depth: number) => {
+      for (const item of groups.get(parent) ?? []) {
+        if (seen.has(item.id)) continue;
+        seen.add(item.id);
+        result.push({ item, depth });
+        if (item.kind === "folder") add(item.id, depth + 1);
+      }
+    };
+    add(null, 0);
+    return result;
+  });
   const sources = createMemo<SourceGroup[]>(() => [
     { label: "Library", sources: [{ name: "Music", icon: "music" }] },
     {
@@ -86,6 +121,42 @@ export function App() {
         online: onlineDevices().has(device.id),
       })),
       action: { label: "Pair a Phone…", icon: "add", run: () => void startPairing() },
+    },
+    {
+      label: "Playlists",
+      sources: playlistSources().map(({ item, depth }) => ({
+        id: item.id,
+        name: item.name,
+        icon: item.kind === "folder" ? "folder" : "playlist",
+        depth,
+        manage: () => {
+          setPlaylistError("");
+          setPlaylistEditor({ id: item.id, name: item.name, folder: item.kind === "folder" });
+        },
+        dropTracks:
+          item.kind === "manual" || item.kind === "otg"
+            ? (tracks: string[]) => void editPlaylist({ kind: "append", id: item.id, tracks })
+            : undefined,
+      })),
+      action: {
+        label: "New Playlist or Folder…",
+        icon: "add",
+        run: () => {
+          setPlaylistError("");
+          setPlaylistEditor("create");
+        },
+      },
+      orderAction:
+        activePlaylist() && playlistSort()
+          ? {
+              label: "Playlist Order",
+              icon: "playlist",
+              run: () => {
+                setPlaylistSort(undefined);
+                void loadView().catch(() => reportError("Could not restore playlist order."));
+              },
+            }
+          : undefined,
     },
   ]);
   const [scan, setScan] = createSignal<ScanUpdate>();
@@ -114,6 +185,8 @@ export function App() {
   let generation = 0;
   let pageRequest = "";
   let selectionRequest = 0;
+  let dragSelection: { viewId: string; key: string; tracks: string[] } | undefined;
+  let playlistRequest = 0;
   let disposed = false;
   let saves: Promise<void> = Promise.resolve();
 
@@ -144,11 +217,14 @@ export function App() {
   }
 
   function currentSpec(
-    sort: TrackSort | undefined = settings()?.sort,
+    sort: TrackSort | null | undefined = activePlaylist() ? playlistSort() : settings()?.sort,
     choices = selection(),
+    playlist: PlaylistNode | null | undefined = activePlaylist(),
   ): ViewSpec_Deserialize {
     return {
-      sort,
+      sort: sort ?? undefined,
+      ...(playlist &&
+        playlist.kind !== "folder" && { source: { kind: "playlist", playlist_id: playlist.id } }),
       ...(committedSearch && { query: committedSearch }),
       ...(choices.Genre && { genre: choices.Genre.name }),
       ...(choices.Artist?.compilation && { compilation: true }),
@@ -173,9 +249,114 @@ export function App() {
     if (label === "Genre") choices.Artist = null;
     if (label !== "Album") choices.Album = null;
     setSelection(choices);
-    void loadView(currentSpec(settings()?.sort, choices)).catch(() =>
+    void loadView(currentSpec(undefined, choices)).catch(() =>
       reportError("Could not filter the music library."),
     );
+  }
+
+  async function refreshPlaylists() {
+    const request = ++playlistRequest;
+    try {
+      const result = await commands.playlistList();
+      if (disposed || request !== playlistRequest || result.status !== "ok") return;
+      const previous = activePlaylist()?.id;
+      setPlaylists(result.data);
+      if (previous && !result.data.some((playlist) => playlist.id === previous))
+        selectSource("Music");
+    } catch {
+      // A failed refresh leaves the last available sources in place.
+    }
+  }
+
+  function selectSource(id: string) {
+    if (id === activeSource()) return;
+    const playlist = playlists().find((source) => source.id === id);
+    const device = devices().some((source) => source.id === id);
+    const choices = { Genre: null, Artist: null, Album: null };
+    setActiveSource(id);
+    setPlaylistSort(undefined);
+    setSelection(choices);
+    setSelectedRow(undefined);
+    if (!device) {
+      const sort = playlist ? null : (settings()?.sort ?? null);
+      void loadView(currentSpec(sort, choices, playlist ?? null)).catch(() =>
+        reportError("Could not open this source."),
+      );
+    }
+  }
+
+  async function editPlaylist(edit: PlaylistEdit, fromEditor = false) {
+    if (fromEditor) {
+      setPlaylistError("");
+      setPlaylistBusy(true);
+    } else setActionNotice("");
+    const failed = (message: string) =>
+      fromEditor ? setPlaylistError(message) : setActionNotice(message);
+    try {
+      const result = await commands.playlistEdit(edit);
+      if (result.status === "error") {
+        failed(
+          result.error.kind === "playlist" ? result.error.message : "Could not edit the playlist.",
+        );
+        return;
+      }
+      if (fromEditor) setPlaylistEditor(undefined);
+      await refreshPlaylists();
+      if (result.data.created) selectSource(result.data.created);
+      else void loadView().catch(() => reportError("Could not refresh the playlist."));
+    } catch {
+      failed("Could not edit the playlist.");
+    } finally {
+      if (fromEditor) setPlaylistBusy(false);
+    }
+  }
+
+  function savePlaylist(draft: PlaylistDraft) {
+    const edit =
+      draft.kind === "create"
+        ? { kind: draft.kind, name: draft.name, folder: draft.folder, parent_id: draft.parentId }
+        : draft;
+    void editPlaylist(edit, true);
+  }
+
+  function visibleTrackIds(indexes: number[]) {
+    const { offset, rows } = visibleRows();
+    const tracks = indexes.map((index) => rows[index - offset]?.id);
+    return tracks.every((id) => id !== undefined) ? (tracks as string[]) : undefined;
+  }
+
+  function trackSelection(indexes: number[]) {
+    void loadSelectionStats(indexes);
+    dragSelection = undefined;
+    const viewId = openedView()?.view_id;
+    if (!viewId || indexes.length < 2 || visibleTrackIds(indexes)) return;
+    const ordered = [...indexes].sort((a, b) => a - b);
+    const request = selectionRequest;
+    void commands
+      .viewTrackIds(viewId, ordered)
+      .then((result) => {
+        if (
+          !disposed &&
+          request === selectionRequest &&
+          openedView()?.view_id === viewId &&
+          result.status === "ok"
+        ) {
+          dragSelection = { viewId, key: ordered.join(","), tracks: result.data };
+        }
+      })
+      .catch(() => undefined);
+  }
+
+  function dragTrackIds(indexes: number[]) {
+    const visible = visibleTrackIds(indexes);
+    if (visible) return visible;
+    if (
+      dragSelection?.viewId === openedView()?.view_id &&
+      dragSelection?.key === indexes.join(",")
+    ) {
+      return dragSelection.tracks;
+    }
+    setActionNotice("This selection is still loading. Try the drag again in a moment.");
   }
 
   function loadFacets(spec: ViewSpec_Deserialize) {
@@ -518,6 +699,7 @@ export function App() {
         void updateSync(commands.syncStatusGet, "Could not read Wi-Fi sync preferences.");
         // Paired phones are listed under Devices from the start, not only after pairing.
         void refreshDevices();
+        void refreshPlaylists();
         const loaded = await commands.windowSettingsGet();
         if (disposed) return;
         if (loaded.status === "error") {
@@ -526,6 +708,7 @@ export function App() {
         }
         setSettings(loaded.data);
         const stop = await events.libraryChanged.listen(() => {
+          void refreshPlaylists();
           void loadView().catch(() => reportError("Could not refresh the music library."));
         });
         if (disposed) {
@@ -652,7 +835,8 @@ export function App() {
         trackScrollKey={trackScrollKey()}
         trackAt={(index) => displayRows()[index - visibleRows().offset]}
         onTrackWindow={(first, end) => void loadVisible(first, end)}
-        onSelectionChange={(indexes) => void loadSelectionStats(indexes)}
+        onSelectionChange={trackSelection}
+        dragTrackIds={dragTrackIds}
         onPlayIndex={playIndex}
         onToggleTrackPlayback={togglePlaying}
         onRevealTrack={(track) =>
@@ -667,13 +851,38 @@ export function App() {
             "Could not update sync selection.",
           )
         }
-        onRemoveTracks={(...selection) => void removeTracks(...selection)}
+        playlistView={!!activePlaylist()}
+        onRemoveTracks={
+          activePlaylist()?.kind === "manual" || activePlaylist()?.kind === "otg"
+            ? (view_id, indexes) => void editPlaylist({ kind: "remove", view_id, indexes })
+            : activePlaylist()
+              ? undefined
+              : (...selection) => void removeTracks(...selection)
+        }
+        onReorderPlaylist={
+          (activePlaylist()?.kind === "manual" || activePlaylist()?.kind === "otg") &&
+          !playlistSort() &&
+          !search().trim() &&
+          !Object.values(selection()).some(Boolean)
+            ? (view_id, indexes, before) =>
+                void editPlaylist({ kind: "reorder", view_id, indexes, before: before ?? null })
+            : undefined
+        }
         selectedId={selectedRow()?.id ?? ""}
         sources={sources()}
-        activeSource={activeDevice() ? activeSource() : "Music"}
+        activeSource={activeSource()}
         onDisconnectDevice={(id) => void disconnectDevice(id)}
-        onSource={setActiveSource}
+        onSource={selectSource}
         content={() => {
+          const source = activePlaylist();
+          if (source?.kind === "folder") {
+            return (
+              <section class="playlist-folder-view">
+                <h2>{source.name}</h2>
+                <p>Choose a playlist in this folder.</p>
+              </section>
+            );
+          }
           const device = activeDevice();
           return device ? (
             <SyncView
@@ -759,7 +968,7 @@ export function App() {
             "Could not remove this watched folder.",
           )
         }
-        sort={settings()?.sort}
+        sort={activePlaylist() ? playlistSort() : settings()?.sort}
         columnPreferences={settings()?.columns}
         sidebarWidth={settings()?.sidebar_width}
         browserHeight={settings()?.browser_height}
@@ -776,7 +985,8 @@ export function App() {
         summary={summary()}
         onSelect={(track) => setSelectedRow(visibleRows().rows.find((row) => row.id === track.id))}
         onSort={(sort) => {
-          updateSettings({ sort });
+          if (activePlaylist()) setPlaylistSort(sort);
+          else updateSettings({ sort });
           void loadView(currentSpec(sort)).catch(() =>
             reportError("Could not sort the music library."),
           );
@@ -784,6 +994,17 @@ export function App() {
         onToggleArtwork={() => updateSettings({ artwork_visible: !settings()?.artwork_visible })}
         onToggleBrowser={toggleBrowser}
         onTheme={(theme) => updateSettings({ theme })}
+      />
+      <PlaylistDialog
+        editor={playlistEditor()}
+        folders={playlistSources()
+          .filter(({ item }) => item.kind === "folder")
+          .map(({ item, depth }) => ({ id: item.id, name: `${"— ".repeat(depth)}${item.name}` }))}
+        activeFolder={activePlaylist()?.kind === "folder" ? activePlaylist()?.id : undefined}
+        error={playlistError()}
+        busy={playlistBusy()}
+        onSave={savePlaylist}
+        onClose={() => setPlaylistEditor(undefined)}
       />
       <PairingSheet
         sheet={pairing()}

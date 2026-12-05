@@ -11,6 +11,7 @@ import type {
 import { ColumnBrowser, type Facet, type FacetLabel } from "./ColumnBrowser";
 import { formatTrackTime, ResizeHandle } from "./controls";
 import { Icon, type IconName } from "./Icon";
+import { playlistTrackMime, readPlaylistDrag } from "./playlistDrag";
 import {
   defaultColumnVisible,
   type Track,
@@ -30,9 +31,13 @@ export interface SourceGroup {
     icon: IconName;
     eject?: boolean;
     online?: boolean;
+    depth?: number;
+    manage?: () => void;
+    dropTracks?: (tracks: string[]) => void;
   }[];
   /** An optional command shown after the group's sources, such as "Pair a Phone…". */
   action?: { label: string; icon: IconName; run: () => void };
+  orderAction?: { label: string; icon: IconName; run: () => void };
 }
 
 export type Theme = "light" | "dark";
@@ -257,7 +262,34 @@ function SourceList(props: WindowProps) {
               <ul>
                 <For each={group.sources}>
                   {(source) => (
-                    <li class={source.eject ? "source-item source-device" : "source-item"}>
+                    <li
+                      class={{
+                        "source-item": true,
+                        "source-device": source.eject,
+                        "source-playlist": !!source.manage,
+                      }}
+                      style={
+                        source.depth
+                          ? { "padding-inline-start": `${source.depth * 12}px` }
+                          : undefined
+                      }
+                      onDragOver={(event) => {
+                        if (
+                          source.dropTracks &&
+                          event.dataTransfer?.types.includes(playlistTrackMime)
+                        ) {
+                          event.preventDefault();
+                          event.dataTransfer.dropEffect = "copy";
+                        }
+                      }}
+                      onDrop={(event) => {
+                        const payload = readPlaylistDrag(event.dataTransfer);
+                        if (source.dropTracks && payload) {
+                          event.preventDefault();
+                          source.dropTracks(payload.tracks);
+                        }
+                      }}
+                    >
                       <button
                         type="button"
                         class="source-button"
@@ -268,6 +300,19 @@ function SourceList(props: WindowProps) {
                       >
                         <Icon name={source.icon} /> <span class="source-name">{source.name}</span>
                       </button>
+                      <Show when={source.manage}>
+                        {(manage) => (
+                          <button
+                            class="eject-button playlist-manage"
+                            type="button"
+                            aria-label={`Manage ${source.name}`}
+                            title="Manage playlist"
+                            onClick={() => manage()()}
+                          >
+                            <Icon name="settings" />
+                          </button>
+                        )}
+                      </Show>
                       <Show when={source.eject}>
                         <span
                           class={
@@ -292,6 +337,19 @@ function SourceList(props: WindowProps) {
                   )}
                 </For>
                 <Show when={group.action}>
+                  {(action) => (
+                    <li class="source-item">
+                      <button
+                        type="button"
+                        class="source-button source-action"
+                        onClick={() => action().run()}
+                      >
+                        <Icon name={action().icon} /> <span>{action().label}</span>
+                      </button>
+                    </li>
+                  )}
+                </Show>
+                <Show when={group.orderAction}>
                   {(action) => (
                     <li class="source-item">
                       <button

@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use mt_audio::QueueItem;
+use mt_db::playlists;
+pub use mt_db::playlists::PlaylistNode;
 use mt_db::queries::{
     BrowserFacets, LibraryQueries, TrackFilter, TrackRow, TrackSearch, TrackSort, ViewTrack,
 };
@@ -53,6 +55,51 @@ pub enum AppError {
     /// A desktop service could not handle the request.
     #[error("The desktop service is temporarily unavailable.")]
     Unavailable,
+    /// The playlist edit is not valid for the current source.
+    #[error("{message}")]
+    Playlist {
+        /// Short explanation the user can act on.
+        message: String,
+    },
+}
+
+/// A desktop playlist edit. Membership edits refer to the displayed snapshot
+/// positions where two rows can represent the same track.
+#[derive(Clone, Debug, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PlaylistEdit {
+    /// Add a playlist or folder, optionally inside a folder.
+    Create {
+        name: String,
+        folder: bool,
+        parent_id: Option<PlaylistId>,
+    },
+    /// Change a source's name.
+    Rename { id: PlaylistId, name: String },
+    /// Remove a source without removing library tracks.
+    Delete { id: PlaylistId },
+    /// Add tracks to the end of a source.
+    Append {
+        id: PlaylistId,
+        tracks: Vec<TrackId>,
+    },
+    /// Remove selected rows from their playlist only.
+    Remove { view_id: String, indexes: Vec<u32> },
+    /// Move selected rows before another row or to the end.
+    Reorder {
+        view_id: String,
+        indexes: Vec<u32>,
+        before: Option<u32>,
+    },
+}
+
+/// The library generation and any newly created playlist.
+#[derive(Clone, Debug, Serialize, Type)]
+pub struct PlaylistEditOutcome {
+    /// The updated library generation.
+    pub revision: u32,
+    /// The ID returned by Create.
+    pub created: Option<PlaylistId>,
 }
 
 /// The source of a track view.
@@ -162,6 +209,7 @@ struct ViewSnapshot {
     handle: OpenedView,
     ordered_tracks: Arc<[ViewTrack]>,
     positions: Vec<usize>,
+    playlist: Option<PlaylistId>,
 }
 
 impl ViewSnapshot {
@@ -177,6 +225,12 @@ impl ViewSnapshot {
             .iter()
             .map(|&position| self.ordered_tracks[position].id.clone())
             .collect()
+    }
+
+    fn playlist_position(&self, index: u32) -> Result<i64, AppError> {
+        self.track(index)?
+            .playlist_position
+            .ok_or(AppError::ViewExpired)
     }
 }
 
@@ -292,8 +346,81 @@ impl DesktopLibrary {
             handle: opened.clone(),
             ordered_tracks,
             positions,
+            playlist: filter.playlist.cloned(),
         });
         Ok(opened)
+    }
+
+    /// List playlist sources in sibling order.
+    pub fn playlists(&self) -> Result<Vec<PlaylistNode>, AppError> {
+        playlists::list(&self.state()?.db).map_err(playlist_error)
+    }
+
+    /// Read IDs for selected positions, including entries outside the rendered page.
+    pub fn view_track_ids(&self, view_id: &str, indexes: &[u32]) -> Result<Vec<TrackId>, AppError> {
+        let state = self.state()?;
+        let snapshot = state.snapshot(view_id)?;
+        indexes
+            .iter()
+            .map(|&index| snapshot.track(index).map(|track| track.id.clone()))
+            .collect()
+    }
+
+    /// Apply a playlist edit while holding the same lock used to build views.
+    pub fn edit_playlist(&self, edit: PlaylistEdit) -> Result<PlaylistEditOutcome, AppError> {
+        let mut state = self.state()?;
+        let mut created = None;
+        match edit {
+            PlaylistEdit::Create {
+                name,
+                folder,
+                parent_id,
+            } => {
+                created = Some(
+                    playlists::create(&mut state.db, &name, folder, parent_id.as_ref())
+                        .map_err(playlist_error)?,
+                );
+            }
+            PlaylistEdit::Rename { id, name } => {
+                playlists::rename(&state.db, &id, &name).map_err(playlist_error)?;
+            }
+            PlaylistEdit::Delete { id } => {
+                playlists::delete(&mut state.db, &id).map_err(playlist_error)?
+            }
+            PlaylistEdit::Append { id, tracks } => {
+                playlists::append(&mut state.db, &id, &tracks).map_err(playlist_error)?
+            }
+            PlaylistEdit::Remove { view_id, indexes } => {
+                let snapshot = state.snapshot(&view_id)?;
+                let id = snapshot.playlist.clone().ok_or(AppError::ViewExpired)?;
+                let positions = indexes
+                    .into_iter()
+                    .map(|index| snapshot.playlist_position(index))
+                    .collect::<Result<Vec<_>, _>>()?;
+                playlists::remove(&mut state.db, &id, &positions).map_err(playlist_error)?;
+            }
+            PlaylistEdit::Reorder {
+                view_id,
+                indexes,
+                before,
+            } => {
+                let snapshot = state.snapshot(&view_id)?;
+                let id = snapshot.playlist.clone().ok_or(AppError::ViewExpired)?;
+                let positions = indexes
+                    .into_iter()
+                    .map(|index| snapshot.playlist_position(index))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let anchor = before
+                    .map(|index| snapshot.playlist_position(index))
+                    .transpose()?;
+                playlists::move_items(&mut state.db, &id, &positions, anchor)
+                    .map_err(playlist_error)?;
+            }
+        }
+        Ok(PlaylistEditOutcome {
+            revision: state.invalidate()?,
+            created,
+        })
     }
 
     /// Return the progressively filtered browser choices.
@@ -503,6 +630,11 @@ impl DesktopLibrary {
         let (revision, paths) = {
             let mut state = self.state()?;
             let snapshot = state.snapshot(view_id)?;
+            if snapshot.playlist.is_some() {
+                return Err(AppError::Playlist {
+                    message: "Remove the entry from this playlist instead.".into(),
+                });
+            }
             let ids = indexes
                 .iter()
                 .map(|&index| snapshot.track(index).map(|track| &track.id))
@@ -662,6 +794,12 @@ impl DesktopLibrary {
     /// Returns a library error if the thumbnail cannot be read.
     pub fn artwork(&self, id: &str, size: ArtworkSize) -> Result<Option<Vec<u8>>, AppError> {
         artwork_thumbnail(&self.state()?.db, id, size).map_err(|_| AppError::Library)
+    }
+}
+
+fn playlist_error(error: playlists::PlaylistError) -> AppError {
+    AppError::Playlist {
+        message: error.to_string(),
     }
 }
 
@@ -1022,6 +1160,93 @@ mod tests {
             ),
             ["c"]
         );
+    }
+
+    #[test]
+    fn manual_playlists_preserve_repeats_and_folder_deletion_keeps_children() {
+        let (_dir, library) = library_with_tracks();
+        let create = |name: &str, folder, parent_id| {
+            library
+                .edit_playlist(PlaylistEdit::Create {
+                    name: name.into(),
+                    folder,
+                    parent_id,
+                })
+                .expect("create playlist or folder")
+                .created
+                .expect("created ID")
+        };
+        let folder = create("Mixes", true, None);
+        let child = create("Live", true, Some(folder.clone()));
+        let id = create("Tonight", false, Some(child.clone()));
+        library
+            .edit_playlist(PlaylistEdit::Rename {
+                id: id.clone(),
+                name: "Set list".into(),
+            })
+            .expect("rename");
+        let spec = ViewSpec {
+            source: ViewSource::Playlist {
+                playlist_id: id.clone(),
+            },
+            ..Default::default()
+        };
+        library
+            .edit_playlist(PlaylistEdit::Append {
+                id: id.clone(),
+                tracks: ["b", "c", "b", "a"]
+                    .into_iter()
+                    .map(|name| TrackId(name.into()))
+                    .collect(),
+            })
+            .expect("append tracks");
+        let open = || library.view_open(&spec).expect("playlist").view_id;
+        let ids = |view: &str| track_ids(library.view_rows(view, 0, 20).expect("playlist rows"));
+        let first = open();
+        assert_eq!(ids(&first), ["b", "c", "b", "a"]);
+        assert!(library.remove_tracks(&first, &[0], true).is_err());
+        library
+            .edit_playlist(PlaylistEdit::Reorder {
+                view_id: first.clone(),
+                indexes: vec![2, 3],
+                before: Some(1),
+            })
+            .expect("move just the indicated copies");
+        assert_eq!(library.view_rows(&first, 0, 1), Err(AppError::ViewExpired));
+        assert_eq!(ids(&open()), ["b", "b", "a", "c"]);
+
+        let filtered = library
+            .view_open(&ViewSpec {
+                query: Some("blue".into()),
+                ..spec.clone()
+            })
+            .expect("search within playlist");
+        assert_eq!(ids(&filtered.view_id), ["b", "b", "c"]);
+        library
+            .edit_playlist(PlaylistEdit::Remove {
+                view_id: filtered.view_id,
+                indexes: vec![1],
+            })
+            .expect("remove one repeat");
+        assert_eq!(ids(&open()), ["b", "a", "c"]);
+        assert_eq!(
+            library
+                .view_open(&ViewSpec::default())
+                .expect("whole library")
+                .count,
+            3
+        );
+        library
+            .edit_playlist(PlaylistEdit::Delete { id: child })
+            .expect("remove only the folder");
+        let node = library
+            .playlists()
+            .expect("list sources")
+            .into_iter()
+            .find(|node| node.id == id)
+            .expect("playlist still exists");
+        assert_eq!(node.name, "Set list");
+        assert_eq!(node.parent_id, Some(folder));
     }
 
     #[test]
