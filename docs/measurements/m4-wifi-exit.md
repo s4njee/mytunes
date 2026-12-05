@@ -12,6 +12,15 @@ as this run. The transfer benchmark's opaque payloads cannot verify playback.
    and a fresh test install of MyTunes Pod so real libraries stay intact. Import
    the fixture folder as linked files. Verify the isolated library has no
    previously paired devices.
+
+   On Linux, start the test desktop with separate data and config directories.
+   A separate D-Bus session prevents it from activating an already-open MyTunes
+   instance instead of starting the test instance.
+
+   ```sh
+   XDG_DATA_HOME=/path/to/test-data XDG_CONFIG_HOME=/path/to/test-config \
+     dbus-run-session -- /path/to/mytunes-desktop
+   ```
 2. Record the desktop OS, phone model and OS, and the phone's 5 GHz connection.
    Use a 5 GHz-only SSID or confirm the phone's band in its Wi-Fi or router
    diagnostics. Open **Pair a Phone** on the desktop and scan its QR from
