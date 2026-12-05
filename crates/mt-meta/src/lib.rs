@@ -1,3 +1,11 @@
-//! Folder scanning, tag reading/writing and artwork extraction.
-//!
-//! See plan.md §3 for this crate's role. Implemented from milestone M1 onwards.
+//! Folder scanning and metadata extraction for local audio files.
+
+pub mod artwork;
+mod metadata;
+pub mod scan;
+pub mod tag_write;
+
+pub use metadata::{
+    AudioCodec, AudioProperties, MetadataError, ReplayGain, TrackMetadata, read_metadata,
+    read_metadata_from,
+};

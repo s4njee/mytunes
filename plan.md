@@ -150,7 +150,8 @@ mytunes/
 
 ### 3.2 Data model (desktop library DB, `library.sqlite`)
 ```
-tracks(id TEXT PK /*uuid v7*/, file_path TEXT UNIQUE, file_rev INT, file_hash BLOB /*blake3*/,
+tracks(rowid INTEGER PK /*internal FTS key*/, id TEXT UNIQUE NOT NULL /*uuid v7*/,
+       file_path TEXT UNIQUE, file_rev INT, file_hash BLOB /*blake3*/,
        size_bytes INT, codec TEXT, sample_rate INT, bit_depth INT, bitrate INT, channels INT,
        duration_ms INT, title, artist, album_artist, album, composer, genre, year INT,
        track_no INT, track_total INT, disc_no INT, disc_total INT, compilation BOOL,
@@ -192,7 +193,7 @@ settings(key PK, value JSON)
 - Decoder thread (symphonia) feeds a lock-free ring buffer that the output callback (cpal) drains. The next track is pre-decoded ≥ 10 s before the current one ends, for **sample-accurate gapless** playback (honours encoder delay/padding from LAME/iTunSMPB headers).
 - DSP chain: ReplayGain (track or album, if enabled) → 5-band peaking EQ (60, 230, 910, 3.6k, 14k Hz, Q≈1.0, ±6 dB, matching the handoff's ±6 range) → volume → volume limit (cap) → soft limiter.
 - Resample to the device rate with rubato when it differs. Output format is f32.
-- **UI-sfx channel:** a tiny mixer input for the wheel click sound, so clicks have zero latency and mix over music. The click sample is **our own synthesized sound**, not Apple's.
+- **UI-sfx channel:** a synthesized wheel click mixes into the next output callback on desktop and Android. iOS uses System Sound Services for UI sound behavior. See ADR-0018.
 - API: `load_queue(items, start_index)`, `play/pause/toggle`, `seek(ms)`, `next/prev` (prev restarts if > 4 s elapsed, per the handoff), `set_eq(gains)`, `set_volume`, `set_flags(gapless, sound_check, volume_limit)`, `events() -> Stream<PlayerEvent{state, position_ms, track_id, ended, error}>`.
 - Mobile: Rust owns the cpal stream. Dart owns the OS media session (`audio_service`) and the audio session (`audio_session`), and forwards remote commands and interruptions to Rust.
 - Desktop: the player lives in the Tauri process's managed state. The webview only sends commands and renders events.
@@ -228,7 +229,7 @@ Hand-editing generated files is forbidden.
 
 Dependencies: M0 → M1 → (M2 ∥ M3) → M4 → M5 → M6 → M7. M2 and M3 can run in parallel once M1 is done.
 
-_Checklist review, 2026-12-04. Checkmarks reflect verified work across the project, not just this spike checkout. Core and desktop verification is on [`main` at `724c332`](https://github.com/s4njee/mytunes/actions/runs/44746703221). The mobile implementation and handoff references are on [draft PR #1](https://github.com/s4njee/mytunes/pull/1) at `55f5715`, with [passing CI including the Android and iOS bridge tests](https://github.com/s4njee/mytunes/actions/runs/44915940871). M4 below tracks completed sync work on `m4/wifi-sync` and in its worktree._
+_Checklist review, 2026-12-04. Local `main` includes the core and desktop work, the mobile MVP and reference screenshots from [draft PR #1](https://github.com/s4njee/mytunes/pull/1), and the committed Wi-Fi sync protocol, server, desktop pairing and Rust client. The last verified hosted runs covered [core and desktop at `724c332`](https://github.com/s4njee/mytunes/actions/runs/44746703221) and [mobile at `55f5715`](https://github.com/s4njee/mytunes/actions/runs/44915940871). M4 distinguishes merged sync work from progress verified only in the sync worktree._
 
 ---
 
@@ -266,6 +267,7 @@ Notation: **As a** *role*, **I want** *capability*, **so that** *benefit*. ACs a
   - AC3: A unit test asserts sample values (`amber == #F0A23C`, `light.accent == #2F6DB5`, `wheel diameter == 252`) 🧪.
   - AC4: PNG screenshots of every 1a and 2a screen (Menu, Albums, Now Playing, Queue, Equalizer) at 402×874 @1× and @3× are captured from the prototype into `design/handoff/screens/`. `.gitignore` excludes `design/handoff/support.js` and `design/handoff/ios-frame.jsx`.
   - _Verified 2026-12-04. Token generation and freshness checks passed in CI. Commit `e5d7732` on the mobile branch contains all 20 prototype PNGs. Their dimensions were checked at both scales. This does not close the Flutter golden comparison in E5.S1._
+  - _Status 2026-11-21. All twenty original 1a and 2a PNG exports are in `design/handoff/screens/`, with validated 1× and 3× dimensions._
 - [x] **E0.S4 Test fixtures.** As a developer, I want generated audio fixtures so that tests never depend on copyrighted music.
   - AC1: `tools/gen_fixtures` (using sox/ffmpeg if present, otherwise pure-Rust WAV + FLAC encoding) generates sine/chirp files in MP3, M4A (AAC), ALAC, FLAC 16/44.1 and 24/96, WAV, Ogg, with varied tags (including Unicode, missing fields, embedded art, compilation flag).
   - AC2: It includes a **gapless pair**: one continuous sine split into two files at a non-zero-crossing point, for the gapless test.
@@ -303,6 +305,8 @@ Notation: **As a** *role*, **I want** *capability*, **so that** *benefit*. ACs a
 
 **M0 exit:** E0 complete, the repo public on GitHub, four ADRs (0002–0005) with decisions, plan §2 updated if any spike failed.
 
+_2026-11-19: The owner started M1 while the platform checks remain open. Remaining spike evidence includes Windows WebView2, headphone disconnect on Android, and signed physical-iPhone audio and sync runs. The spike harnesses stay on their own branches. See ADR-0007._
+
 ---
 
 ### M1 — Core library & audio
@@ -314,59 +318,73 @@ _The core database, metadata, gapless, DSP and shared-player checks passed in th
   - AC1: The schema in §3.2 is created by migration `V1`. `PRAGMA user_version` tracks the version. Migrations run in a transaction 🧪.
   - AC2: WAL mode. `foreign_keys=ON`. FTS5 virtual table over title/artist/album/album_artist/composer/genre, kept in sync with triggers 🧪.
   - AC3: Opening a DB from a newer schema fails with a typed `SchemaTooNew` error (no silent downgrade) 🧪.
+  - _Status 2026-11-19: V1 implemented with bundled SQLite. Integration tests cover fresh creation, reopening, rollback, WAL and foreign keys, FTS updates and newer-version rejection. Local verification is complete. CI is pending._
 - [x] **E2.S2 Query layer.** As the desktop and phone UIs, I want typed queries so that views never write SQL.
   - AC1: Functions for tracks (sorted by any column, filtered by FTS query, returning ordered id lists for view snapshots), albums (grouped by album_artist + album, compilation aware → "Various Artists"), artists, genres, composers, playlist contents 🧪.
   - AC2: Sort uses `sort_*` fields when present and ignores a leading "The " for artist sort (classic jukebox behaviour). Collation is Unicode-aware (ICU via `icu_collator`, registered as a SQLite collation) 🧪.
   - AC3: Building a 50k-track ordered snapshot takes < 60 ms, and fetching a 200-row page by id list takes < 5 ms (bench) 🧪.
+  - _Status 2026-11-19: Implemented the typed desktop query layer and V2 sort indexes. Local release medians on Linux were ≤ 19.78 ms for 50k-track snapshots across all 32 sort cases and 0.41 ms for a 200-row page. The benchmark is wired into Linux CI. Cross-platform CI is pending. See ADR-0008._
 - [x] **E2.S3 Device schema.** As the phone, I want a slim schema so that the phone DB stays small and fast.
   - AC1: The device schema from §3.2 is created by its own migration chain 🧪.
   - AC2: The `events` table is append-only and has an `acked` flag. `state` is a key-value table for resume and settings 🧪.
+  - _Status 2026-11-19: Device V1, event acknowledgments and JSON state storage implemented. Tests cover independent schema identity, relative media paths, album grouping, immutable event history, and persistence across reopen. Local verification is complete. CI is pending. See ADR-0009._
 
 #### E3 Metadata & scanning (`mt-meta`)
 - [x] **E3.S1 Tag reading.** As a user, I want correct metadata from all my common formats so that my library looks right.
   - AC1: For every fixture format, the extractor returns title, artist, album artist, album, composer, genre, year, track/disc numbers and totals, compilation, sort fields, ReplayGain, duration, codec, sample rate, bit depth, bitrate, channels 🧪.
   - AC2: Missing title falls back to the filename stem. Missing artist or album becomes `NULL` (UI shows "Unknown Artist" / "Unknown Album") 🧪.
   - AC3: Corrupt files return a typed error and never panic (fuzz with `cargo fuzz` for 10 min in CI nightly) 🧪.
+  - _Status 2026-11-19: The metadata reader covers all eight fixture formats. Local fixture tests, workspace tests and Clippy pass. A ten-minute AddressSanitizer fuzz run completed 863,830 inputs. Dependency parser panics become typed errors, with an Opus regression test. Fixture checks and nightly fuzzing are wired into CI. Hosted CI is pending. See ADR-0010._
 - [x] **E3.S2 Folder scan & incremental rescan.** As a user, I want to add a folder and have it scanned quickly so that I can start listening.
   - AC1: Parallel scan (rayon) of a folder tree. Supported extensions only. Symlink loops are guarded against 🧪.
   - AC2: Progress events `{scanned, total_estimate, current_path}` at ≥ 4 Hz.
   - AC3: Rescan skips files whose `(size, mtime)` are unchanged. Changed files are re-read. Deleted files are marked `missing=1`, not deleted 🧪.
   - AC4: 10,000 fixture-sized files are scanned in < 60 s on SSD (bench, informational).
+  - _Status 2026-11-19: Parallel scanning and SQLite reconciliation are implemented. Local NVMe benchmark imported 10,000 files in 1.22 s and rescanned unchanged files in 35.16 ms, with progress callbacks every 250 ms during file processing. Workspace tests and Clippy pass locally. Hosted CI is pending. See ADR-0011._
 - [x] **E3.S3 Artwork.** As a user, I want album art everywhere so that browsing feels like the real thing.
   - AC1: Embedded art (front cover preferred) is extracted. Otherwise `cover.jpg|folder.jpg|front.*` in the track's folder is used 🧪.
   - AC2: Artwork is deduped by blake3. 300 px and 600 px square JPEG thumbnails (q=85, centre-crop) are generated off the UI thread 🧪.
   - AC3: Tracks of one album share one `artwork_id` 🧪.
+  - _Status 2026-11-19: Embedded and folder artwork is integrated into library imports. Worker threads generate both JPEG sizes and SQLite deduplicates by source digest. Local workspace, fixture, and Clippy checks pass. Hosted CI is pending. See ADR-0012._
 - [x] **E3.S4 Tag writing.** As a user, I want edits in Get Info to be saved into my files so that they persist outside MyTunes.
   - AC1: Write title/artist/album/album artist/genre/year/track/disc/compilation/rating/artwork with lofty, preserving unrelated frames 🧪.
   - AC2: Writes are atomic (write temp, then rename) and update `size/mtime` in the DB so the next rescan doesn't treat them as external changes. `file_rev` is **not** bumped 🧪.
   - AC3: Read-only files produce a user-visible error, and the DB is not partially updated 🧪.
+  - _Status 2026-11-19: Tag edits stage a verified replacement and update the library fingerprint at the existing file revision. Local tests cover all eight fixture formats, read-only rejection, and restoration after a failed SQLite commit. Hosted CI is pending. See ADR-0013._
 
 #### E4 Audio engine (`mt-audio`)
 - [ ] **E4.S1 Decode & output.** As a listener, I want any supported file to play cleanly so that I trust the player.
   - AC1: Plays every fixture format through cpal on Linux, macOS, Windows. Resamples via rubato when needed 🧪 (headless: a null sink that counts frames).
   - AC2: Seek to arbitrary ms is accurate to ±20 ms 🧪.
   - AC3: No allocation or locking in the output callback (reviewed; `assert_no_alloc` in debug builds).
+  - _Status 2026-11-19: All 17 fixtures pass decode, seek, and CPAL checks on Linux and native macOS output. The Windows test executable cross-links. Native Windows playback and hosted CI remain pending. See ADR-0014._
 - [x] **E4.S2 Gapless queue.** As a listener of live albums, I want zero gaps between tracks so that albums play as intended.
   - AC1: The gapless-pair fixture produces a continuous waveform: the sample at the boundary equals the expected sine value within 1e-4 🧪.
   - AC2: Encoder delay and padding are honoured for MP3 (LAME header) and AAC (iTunSMPB) 🧪.
   - AC3: If gapless is turned off, a 0 ms boundary with a 5 ms fade-out and fade-in is used instead of a click.
+  - _Status 2026-11-19: The streaming queue trims encoder delay and padding, preserves resampler history for matching rates, and supports 5 ms boundary fades. Local fixture and CPAL checks pass for FLAC, MP3, and AAC. Hosted CI is pending. See ADR-0015._
 - [x] **E4.S3 DSP: EQ, volume, limit, Sound Check.** As a listener, I want EQ and volume normalization so that my music sounds the way I like.
   - AC1: 5-band peaking EQ at 60/230/910/3.6k/14k Hz, ±6 dB in 1 dB steps. A frequency response test with a sine sweep is within ±0.5 dB of the target 🧪.
   - AC2: Volume limit caps the output gain at a user-set max 🧪.
   - AC3: Sound Check applies ReplayGain track gain (album gain when playing an album in order). A pre-amp of −6 dB plus the limiter prevents clipping 🧪.
   - AC4: Parameter changes are smoothed over 20 ms, so there are no zipper noises.
+  - _Status 2026-11-19: The playback feeder applies EQ, capped volume, track or album Sound Check, and a soft limiter. Local sine sweep, smoothing, fixture metadata, and CPAL checks pass. Hosted CI is pending. See ADR-0016._
 - [x] **E4.S4 Player API & events.** As both UIs, I want one player API so that behaviour is consistent.
   - AC1: API per §3.4. `prev` restarts if elapsed > 4 s, else goes to the previous track (wrapping). `next` wraps. Both reset position to 0 (the handoff's rules) 🧪.
   - AC2: Event stream emits state changes immediately and position at 4 Hz. Track end auto-advances to the next queue item (not loop) 🧪.
   - AC3: Shuffle (songs / albums) and repeat (off / one / all) modes on the queue 🧪.
   - AC4: `mt-cli play <folder>` plays a folder gaplessly with `--eq 3,1,-2,4,2` (manual test, documented).
+  - _Status 2026-11-19: The shared player implements transport, events, shuffle and repeat. Linux CLI scan, rescan, and gapless playback with EQ pass against an ALSA null device. Hosted CI is pending. See ADR-0017._
 - [ ] **E4.S5 UI sound-effect channel.** As a wheel user, I want click sounds with no latency so that the wheel feels mechanical.
   - AC1: `play_sfx(Click)` mixes a ≤ 15 ms synthesized click into the output within one callback period (< 10 ms at 48 kHz/256 frames).
   - AC2: Works when music is paused (the stream stays open while the app is in the foreground). Respects the system silent switch on iOS (ambient behaviour for sfx).
+  - _Status 2026-11-19: The CPAL click starts in the next 256-frame callback and plays over music or silence while paused. The audio crate cross-checks for Android. On a physical iPhone 13 Pro, clicks are audible with Silent mode off and muted with it on, and music continues when switching to Silent mode. iPhone acoustic onset timing and hosted CI remain pending. See ADR-0018._
 
 ---
 
 ### M2 — Desktop MVP (Tauri 2 + SolidJS 2.0)
+
+_Implementation complete as of 2026-11-20. The Linux desktop works through import, browsing, search, playback, media controls, and library statistics. A Linux x64 AppImage is available locally. Native macOS and Windows verification remains open. [Hosted CI passed](https://github.com/s4njee/mytunes/actions/runs/44746703221)._
 
 > Frontend rules: no domain logic in TS. The frontend renders state and calls typed commands. Sorting, filtering, counting and every file operation happen in Rust (`mt-app`). Components use only `tokens.css` variables for colour, type, spacing and radius.
 
@@ -375,6 +393,7 @@ _The core database, metadata, gapless, DSP and shared-player checks passed in th
   - AC1: A static Solid page (dummy data, no IPC) of the main window in **light (2a palette: white/silver/blue)** and **dark (1a palette: ink/panel/amber)**, runnable via `pnpm dev:mock`. Screenshots are saved to `design/desktop/`.
   - AC2: The layout follows the structure below. Typography is Plex Sans and JetBrains Mono. Uses only `tokens.json` families plus any new desktop tokens, which are listed explicitly and added to `tokens.json`.
   - AC3: Owner sign-off is recorded in `docs/decisions/`. Mock components become the real components (no throwaway).
+  - _Status 2026-11-19: The static Solid mock runs via `pnpm dev:mock`. The owner approved both theme screenshots in `design/desktop/`. Hosted CI is pending. See ADR-0019._
 
   Structural spec for the main window (2005-era jukebox):
   ```
@@ -397,15 +416,18 @@ _The core database, metadata, gapless, DSP and shared-player checks passed in th
   - AC1: Implements §3.5: tauri-specta bindings generated on build, `Channel`-based subscriptions (player, scan, sync), typed global events, the `view_open`/`view_rows` paging API, and the `mtart` artwork protocol with a single TS `artUrl(id, size)` helper that handles the Windows URL form 🧪 (Rust tests for commands; Vitest with `mockIPC` for adapters).
   - AC2: Capabilities file grants only the commands and plugin permissions actually used. The CSP from §3.5 is set. A test asserts that loading a remote URL is blocked (E2E).
   - AC3: Backend errors are a typed `AppError` enum serialized to TS as a discriminated union. Every command returns `Result<T, AppError>`.
+  - _Status 2026-11-19: Typed commands, channels, revision events, paged views, and the artwork protocol are in place. Linux Rust and frontend tests and the real-webview IPC and remote-content smoke test pass. Hosted CI is pending. See ADR-0020._
 - [x] **E7.S2 Main window layout.** As a user, I want the classic layout so that it feels like the jukebox I remember.
   - AC1: Implements the approved mock: transport, volume, LCD status panel, search, source list, optional column browser, track table, status bar. The native window title bar is kept for v1.
   - AC2: Window size and position persist (Tauri `window-state` plugin). Split positions, visible columns and widths, and sort persist via backend settings 🧪.
   - AC3: Theme follows the system light/dark preference (`prefers-color-scheme`), with an override in Preferences that sets `data-theme`.
   - AC4: `single-instance` plugin: launching a second copy focuses the first.
+  - _Status 2026-11-19: The approved layout is the native app's main window. Layout and theme settings restore on reload. Linux native tests verify window position and size on reopen and focus on a second launch. Both themes render in WKWebView with fixture IPC. Hosted CI is pending. See ADR-0021._
 - [ ] **E7.S3 Import.** As a user, I want to add music by menu, drag and drop, or watched folder so that getting music in is effortless.
   - AC1: File ▸ Add Folder to Library… (Tauri `dialog` plugin) and drag-and-drop of files or folders onto the window (Tauri drag-drop event) both start a scan with a progress indicator in the LCD panel ("Importing 312 of 1,204").
   - AC2: Preferences ▸ Library lets me choose **"Copy files to MyTunes Media folder when adding"** (default off) and add or remove watched folders (notify-based in Rust, debounced 2 s) 🧪.
   - AC3: Duplicate paths are ignored. A duplicate content hash shows a "Duplicate found" note but still imports.
+  - _Status 2026-11-19: Native File menu import, mixed file-and-folder drop, LCD progress, duplicate notice, and copy/watch preferences passed Linux verification. The watcher waited two seconds after the last change. Native macOS and Windows verification and hosted CI are pending. See ADR-0022._
   - _The native import and watcher passed manual Linux checks (ADR-0022 on `main`). AC2 still needs CI coverage for adding and removing watched folders and for the debounce. Existing import tests cover managed copies and scan behavior._
 - [ ] **E7.S4 Track table.** As a user, I want a fast, sortable, configurable song list so that big libraries stay manageable.
   - AC1: The `VirtualTable` component is built in-house (from the spike), with fixed row height, overscan, and keyboard focus that survives scrolling. Only visible rows plus overscan are in the DOM 🧪 (Vitest: 50k rows render ≤ 80 row elements).
@@ -414,20 +436,24 @@ _The core database, metadata, gapless, DSP and shared-player checks passed in th
   - AC4: Multi-select (shift and ctrl/cmd), ⏎ plays, space toggles play/pause, Delete removes from library with a confirm dialog that offers "Also move files to Trash" (default unticked; Rust `trash` crate).
   - AC5: 50k rows scroll at ≥ 55 fps on WebKitGTK (carries over the spike's bar).
   - AC6: The now-playing row shows a speaker glyph. A double-click starts playback from that row with the current view as the queue. Right-click ▸ "Show in File Manager" uses the `opener` plugin's reveal.
+  - _Status 2026-11-19: Production WebKitGTK averaged 60.5 and 60.4 fps on 50,000 tracks at 200 and 1,200 px/s. Linux checks passed for selection, focus, column toggles, playback, reveal, and default and opt-in Trash removal. Native macOS and Windows verification and hosted CI are pending. See ADR-0023._
   - _The 50k-row test and Linux webview checks passed, including the scroll target (ADR-0023 on `main`). The changed table styles and interactions still need a visual check in both themes on WKWebView or WebView2 under §9._
 - [x] **E7.S5 Column browser & search.** As a user, I want to narrow by genre, artist and album, and to search instantly, so that I find music fast.
   - AC1: The browser (View ▸ Show Column Browser) filters progressively: Genre → Artist → Album. "All (n)" rows at the top. Compilations are grouped under "Compilations" in Artist.
   - AC2: The search box filters the table as you type (FTS5 prefix match across fields, 80 ms debounce). Results for 50k tracks arrive in < 50 ms 🧪.
   - AC3: Ctrl/⌘+F focuses search. Esc clears it.
+  - _Status 2026-11-20: Native Linux browser and search checks passed. In the release build, a prefix matching 50,000 tracks returned the ordered snapshot and first page in 10–17 ms over desktop IPC. Hosted CI is pending. See ADR-0024 and ADR-0026._
 - [ ] **E7.S6 Playback integration.** As a user, I want playback controls and OS media integration so that it behaves like a real player.
   - AC1: Transport buttons, seek in the LCD panel (click and drag), volume slider, all wired to `mt-audio` in the backend.
   - AC2: Media keys and OS integration via souvlaki in the Rust process: MPRIS on Linux (title, artist, art, position), Now Playing on macOS, SMTC on Windows.
   - AC3: A play increments `play_count` and sets `last_played_at` once ≥ 50% of the track or 4 minutes has played, whichever comes first. A skip increments `skip_count` when skipped after 2 s and before 20 s 🧪.
   - AC4: Playback continues when the window is minimized or hidden, because audio doesn't depend on the webview. Quitting saves the queue, track and position. Relaunch restores them paused.
+  - _Status 2026-11-20: Linux desktop transport, MPRIS, listening statistics, minimized playback and paused resume passed. The Apple Silicon build passed. Live macOS and Windows media controls and hosted CI are pending. See ADR-0025._
   - _Linux playback and MPRIS were verified. AC2 still needs live checks of macOS Now Playing and Windows SMTC (ADR-0025 on `main`)._
 - [x] **E7.S7 Status bar & stats.** As a user, I want the iconic library summary so that I know the size of my collection.
   - AC1: Shows "N songs, X days/hours, Y GB" for the current view (selection-aware: "3 of 1,284 songs selected" style when > 1 selected). Computed in Rust.
   - AC2: Updates within 100 ms of a filter change.
+  - _Status 2026-11-20: The Linux release footer updated in 10–30 ms across ten changes on a 50,000-track library. View and selection totals passed automated checks. Hosted CI is pending. See ADR-0026._
 
 ---
 
@@ -435,7 +461,7 @@ _The core database, metadata, gapless, DSP and shared-player checks passed in th
 
 > All mobile stories implement `design/handoff/README.md` **exactly**. When the README and this plan disagree on a visual detail, the README wins. Raise any conflict in an ADR.
 
-_The completed mobile stories were verified on draft PR #1, not merged to `main`. The screen behavior was checked in both themes. The separate golden threshold in E5.S1 and the physical-device checks in E6.S1, E6.S8 and E6.S9 remain open._
+_The completed mobile stories were verified on draft PR #1 before the local merge. The screen behavior was checked in both themes. The separate golden threshold in E5.S1 and the physical-device checks in E6.S1, E6.S8 and E6.S9 remain open._
 
 #### E5 Mobile foundation
 - [ ] **E5.S1 App shell & theming.** As a user, I want the app to look exactly like the design in either theme so that it feels crafted.
@@ -444,19 +470,26 @@ _The completed mobile stories were verified on draft PR #1, not merged to `main`
   - AC3: Fonts: IBM Plex Sans 400/500/600/700, JetBrains Mono 400/500 bundled. The OFL licence is included in the app's licences page.
   - AC4: Portrait-locked for v1 (landscape is a design gap).
   - AC5: Golden tests for each screen in both themes, at 402×874 logical px, against `design/handoff/screens/`. Tolerance ≤ 1.5% pixel diff, excluding album-art placeholders 🧪.
+  - _Status 2026-11-20: The shared portrait shell, system appearance, native status bar, bundled fonts, and font licences are implemented. Both themes and the portrait lock passed on an Android emulator. Physical device verification and the five-screen golden comparisons remain open. The reference PNGs are absent from the checkout. See ADR-0027._
+  - _Verification 2026-11-21. The reference PNGs and a matching Flutter capture fixture cover all five screens in both themes. Exact matching reports 9.2%–25.9% changed pixels after artwork masking. A Pixelmatch diagnostic gives 0.49%–1.43% with its standard colour and anti-aliasing settings. Sign-off and physical device verification remain open._
+  - _Verification after the transport marks and shadow changes. The recaptured Flutter screens have a lower mean RGB error on all ten comparisons. Standard Pixelmatch measures 0.39%–1.30%, and exact matching measures 6.75%–30.71%. Q7 and physical phone verification remain open._
   - _The ten comparisons changed 6.75–30.71% of unmasked pixels with exact matching and 0.39–1.30% with Pixelmatch. The comparison is skipped in CI unless device captures are provided. AC5 stays open until the method is agreed (Q7) and the required golden checks pass in CI._
 - [x] **E5.S2 Rust bridge facade.** As the Flutter app, I want a narrow, async Rust API so that UI code stays simple.
   - AC1: `mt-ffi` exposes: `open_device_db(path)`, `library_counts()`, `albums(page)`, `album_tracks(id)`, `artists()`, `songs(page)`, `playlists()`, `playlist_tracks(id)`, `artwork_path(id, size)`, the player API (§3.4), `player_events() -> Stream`, `settings_get/set`, `record_event(...)`, and the sync client API (M4).
   - AC2: All calls are async and never block the UI isolate. A test calls each from Dart 🧪.
   - AC3: Rust panics are caught at the FFI boundary and surfaced as Dart exceptions with a message.
+  - _Status 2026-11-20: The local library, artwork, event log, settings, and playback bridge passed Dart integration tests on Android. An injected panic reached Dart as an exception with the original message. Hosted CI and native iOS verification remain open. Sync APIs are scheduled for M4. See ADR-0028._
+  - _Bridge verification 2026-11-21. The Dart suite looks up a saved queue in the requested order, including repeated IDs and an ID that no longer exists. The seeded playback test waits for native audio delivery past its seek point. CI runs the same suite on Android Emulator and iPhone Simulator._
   - _The local facade passed Dart integration tests on Android Emulator and iPhone Simulator. ADR-0028 on the mobile branch explicitly defers the sync API portion to M4._
 - [x] **E5.S3 Dev library seeding.** As a developer, I want to populate the phone without sync so that I can build M3 before M4.
   - AC1: Debug builds only: a hidden "Dev import" action (long-press the header eyebrow for 3 s) opens the OS file picker, copies the chosen files into the app sandbox and builds the device DB using `mt-meta` (the only place the phone reads tags; compiled out of release builds).
   - AC2: Alternatively `tools/seed_device` writes a device DB plus files that can be pushed with `adb push` or Xcode's container download.
+  - _Status 2026-11-20: Host seeding and the three-second debug import both populated an Android emulator library. Dart integration tests played and sought through a copied track. The Android release build preserved the library and disabled the import action. Hosted CI and native iOS verification remain open. See ADR-0029._
 - [x] **E5.S4 Navigation stack.** As a user, I want MENU to go back like an iPod so that navigation is muscle memory.
   - AC1: A screen stack (not go_router routes). Screen change is a horizontal slide: forward slides left, back slides right, 220 ms ease-out.
   - AC2: **Per the handoff, MENU returns to the root Menu and resets selection to 0** for the v1 five-screen set. For the deeper tree in M5, MENU pops **one level**, and the selection of the parent is restored, as on a real iPod. Record the switch in an ADR when E10 lands.
   - AC3: The Android system back gesture equals MENU. On iOS, an edge-swipe back is disabled on wheel screens (the wheel is the navigation).
+  - _Status 2026-11-20: The app shell uses the screen stack and a 220 ms ease-out slide with a fixed wheel deck. Widget tests cover slide timing, root reset, and the iOS edge-swipe guard. MENU and Android system back passed on an Android emulator using test destinations. The E6 wheel and screens will expose these controls in the app. Native iOS, reference goldens, and hosted CI remain open._
 
 #### E6 Wheel screens (1a / 2a)
 - [ ] **E6.S1 Click wheel widget.** 🧪 As a user, I want a wheel that feels mechanical so that browsing is tactile and fun.
@@ -467,44 +500,61 @@ _The completed mobile stories were verified on draft PR #1, not merged to `main`
   - AC5: Visual ring rotation follows the cumulative `wheelRotation`.
   - AC6: The hint text under the wheel is `DRAG RING TO BROWSE / SCRUB / SET GAIN` by context. It's `text-30` normally and accent-coloured while dragging.
   - AC7: The centre label reflects context: `SELECT` (Menu) · `PLAY` (Albums, Queue) · `PAUSE`/`PLAY` (Now Playing) · `BAND <hz>` (Equalizer). The `▶ ❙❙` label is static.
+  - _Status 2026-11-20: The wheel is in the app shell and MENU uses the screen stack. Flutter tests verify detent math, hit regions, rotation, labels, and haptic requests. Android emulator checks cover both themes and wheel input with test screens. The Menu rows and transport actions are covered by the following E6 stories. Native iOS haptic latency, reference goldens, and hosted CI remain open._
+  - _Verification 2026-11-21. A physical Samsung SM-X230 on Android 16 used a ring drag to select Albums and the centre button to open Albums and play the imported album. Android recorded the haptic requests. The tablet reports no vibration actuator, so tactile feedback still needs a phone._
   - _Detent and haptic dispatch tests pass. Tactile feel on a physical phone and iOS haptic latency under AC4 are not verified._
 - [x] **E6.S2 Display header & Menu screen.** As a user, I want the root menu so that I can reach everything.
   - AC1: The header row shows the accent eyebrow on the left and `text-40` metadata on the right (`N songs · M albums`) with the `rule` underline, per the handoff.
   - AC2: Menu rows: Now Playing · Albums (count) · Songs (count) · Queue (count) · Equalizer. 54 pt rows, dot + label + mono count. Selection styling differs by theme (dark: amber-14 tint, amber dot, white label, radius 10. Light: solid blue bar, white text, white dot, radius 5).
   - AC3: Step moves the selection, clamped (no wrap). Centre opens the destination. **Songs opens a full song list** (the prototype routes it to Queue. Treat the real Songs list as a reuse of the Queue row component, without the now-playing highlight).
-  - AC4: "Now Playing" is shown but disabled at `text-35` when nothing has ever been played (owner confirmed in ADR-0030 on the mobile branch).
+  - AC4: "Now Playing" is shown but disabled at `text-35` when nothing has ever been played (owner confirmed, ADR-0030).
+  - _Status 2026-11-21: The seeded Android app showed live library and queue counts, clamped wheel selection, and both menu styles. Songs loaded a separate paged list and played the selected track. Playback enabled the first row in the same session. Native iOS, reference goldens, and hosted CI remain open._
 - [x] **E6.S3 Albums grid.** As a user, I want to browse album art so that I can pick music visually.
   - AC1: 2-column grid, 14 pt gap, square tiles at radius 6. Real artwork (600 px thumb) or a placeholder colour tile from the theme's placeholder palette indexed by `album_index % 6`, with the uppercase mono caption. Titles and artists below.
   - AC2: The selected tile has a 2 pt accent ring and an accent title. The grid auto-scrolls to keep the selection visible (scroll animation ≤ 120 ms).
   - AC3: Centre plays the album from track 1 (queue = album tracks in disc/track order) and goes to Now Playing.
   - AC4: 500 albums scroll smoothly: artwork decode off the main isolate, cached via `ResizeImage` at 2× tile size.
+  - _Status 2026-11-21. Both Android themes displayed embedded cover art and the fallback tile. PLAY started the first album track and loaded the ordered queue. A profile build scrolled through 500 albums on the Android emulator. Across 761 frames, p95 build and raster times were 1.19 ms and 1.16 ms. Native iOS, reference goldens, and hosted CI remain open._
 - [x] **E6.S4 Now Playing.** As a listener, I want the Now Playing screen so that I can see and control what's playing.
   - AC1: Layout per handoff: 140×140 art (radius 8) + title/artist + format badge (`FLAC · 24/96`, `AAC · 256`, `MP3 · 320`, `ALAC · 16/44`), progress track 3 pt with elapsed / `-remaining` in mono, VOL label + 18 bars (5/7/9 px alternating).
   - AC2: Wheel step = seek ±4 s, clamped. While scrubbing, the audio seeks on release or every 150 ms, whichever comes first (avoid seek storms). Centre toggles play/pause. ◀◀/▶▶ per the §3.4 rules.
   - AC3: Volume is shown as 18 bars reflecting app volume (default 0.62 per handoff). v1 has no wheel mode for volume. **Backlog:** a second centre press switches the wheel to volume mode, as on the real iPod (needs design).
   - AC4: Position updates at 4 Hz from player events. On track end, it advances to the next queue item.
+  - _Status 2026-11-21. Both Android themes showed cover art, format metadata, seek position, and the 62% volume default. The seeded Android player passed pause, wrap, restart, wheel seek, and automatic track advance. Flutter tests cover seek coalescing and release. Native iOS, reference goldens, and hosted CI remain open._
 - [x] **E6.S5 Queue.** As a listener, I want to see what's up next so that I can jump around.
   - AC1: 48 pt rows: zero-padded mono track number, title + artist, duration (`m:ss`). The currently playing row's number and title are accent-coloured, independent of selection (light theme: white when selected, blue when playing and unselected).
   - AC2: On entry, the selection starts on the currently playing row. Centre plays the selected track and goes to Now Playing.
+  - _Status 2026-11-21. The Android app opened Queue on the current track and highlighted it independently of wheel selection in both themes. PLAY started the selected entry, kept the queue order, and opened Now Playing. Native iOS, reference goldens, and hosted CI remain open._
 - [x] **E6.S6 Equalizer.** As a listener, I want to shape the sound with the wheel so that the EQ is fun to use.
   - AC1: 5 bands, a 190 pt band row, centre-anchored bars `height = |gain|/6 × 50%`, Hz labels and signed gains per handoff. The active band is the accent colour, others `accent-42`/`accent-half`.
   - AC2: Wheel step = ±1 dB on the active band, clamped ±6. Centre = next band (wrap). Changes are applied to `mt-audio` live (smoothed).
-  - AC3: Status rows: Gapless playback (ON) · Volume limit (OFF) · Shuffle album order (ON) defaults. After band 5, centre enters the settings. The ring moves between rows and centre toggles the selected setting. A counterclockwise step from the first row returns to band 5 (owner approved in ADR-0031 on the mobile branch) 🎨 design-gate.
+  - AC3: Status rows: Gapless playback (ON) · Volume limit (OFF) · Shuffle album order (ON) defaults. After band 5, centre enters the settings. The ring moves between rows and centre toggles the selected setting. A counterclockwise step from the first row returns to band 5 (owner confirmed, ADR-0031).
   - AC4: Default gains `[3, 1, -2, 4, 2]` (handoff). Persisted.
+  - _Status 2026-11-21. The owner-approved wheel controls, live DSP calls, three toggles, and SQLite settings are implemented. Flutter tests cover the limits and toggles. Both themes and a cold-launch gain restore passed on the Android emulator. Native iOS, reference goldens, and hosted CI remain open._
 - [x] **E6.S7 Persistence & resume.** As a user, I want the app to resume where I left it so that it feels like a device, not an app.
   - AC1: Persist `trackIndex`/queue, position, volume, eqGains, settings and theme to `device.sqlite state` on every change (debounced 1 s) and on background 🧪.
   - AC2: Cold start restores the last screen (Menu if > 1 h since last use), queue and position, paused.
+  - _Status 2026-11-21. The app coalesces state writes over one second and flushes when it leaves the foreground. A seeded Android cold restart restored the last screen, ordered queue, selected track, eight-second position, volume, and paused state. Tests cover stale screens, legacy EQ settings, and ordered track lookup. Native iOS and hosted CI remain open._
 - [ ] **E6.S8 Background & lock screen.** As a listener, I want music to keep playing with the screen off so that it's a real player.
   - AC1: iOS: `UIBackgroundModes=audio`, AVAudioSession `.playback`. Android: audio_service foreground service with a media notification.
   - AC2: Lock screen and notification show title, artist, art and progress, with play/pause/next/prev/seek wired to Rust.
   - AC3: Interruptions (calls, Siri, alarms) pause and resume per OS policy. Headphone or Bluetooth disconnect **pauses**. Audio focus loss on Android ducks or pauses.
   - AC4: 1 h of locked playback drains < 6% battery on a reference device (informational; record numbers).
+  - _Status 2026-11-21. Android kept playing while the emulator display was off. System media controls paused, resumed, changed tracks, and sought to 12 seconds. The media session exposed cover art. An Android transient focus request paused playback and releasing focus resumed it. Physical lock-screen, route-loss, iOS interruption, and one-hour battery checks remain open._
+  - _Physical Android verification 2026-11-21. On Samsung SM-X230 with Android 16, the player advanced 600.1 seconds during a 600-second locked interval. Pause, play, next, and previous worked through the system media session with the display off. The Samsung lock screen displayed title and artist, and its pause and play buttons controlled the app. A Samsung Clock timer paused playback through transient audio focus and playback resumed when Clock released focus. The USB-connected run supplied no unplugged battery measurement. Physical route-loss and iOS checks remain open._
+  - _Bluetooth verification 2026-11-21. The same tablet streamed test audio to a physical A2DP receiver. Disconnect paused playback. The rebuilt player opened a fresh stream when Play was pressed and resumed the same queue item and position on the tablet speaker. A Rust regression test verifies position, listened time, and queue identity across an output sample-rate change. Wired headphone removal and iOS route loss remain open._
+  - _Physical Android Quick Settings verification. Samsung System UI displayed the seeded cover art, title, artist, and progress. Tapping about 25% of the seek bar moved the Rust player from 46.1 s to 255.0 s on a 17-minute track._
+  - _Physical Android expanded lock-screen verification. The Samsung lock screen showed cover art, title, artist, and progress. Seeking about 60% through the same track moved the Rust player to 620.2 s. Pause, play, next, and previous all worked directly from the expanded media card while the tablet remained locked._
   - _Android tablet lock-screen controls, timer interruption and Bluetooth disconnect were verified. iOS interruptions and route loss, wired-headphone removal and the one-hour battery measurement still lack verification._
 - [ ] **E6.S9 Accessibility baseline.** As a VoiceOver/TalkBack user, I want to reach every item without the wheel so that the app is usable for me.
   - AC1: Each list screen exposes a semantic list. Swipe navigation moves the selection. Double-tap activates. The wheel's buttons are labelled buttons ("Menu", "Previous", "Next", "Play/Pause", "Select") 🧪 (semantics tests).
   - AC2: Selection is announced ("Albums, 6, selected, 2 of 5").
   - AC3: Hit targets ≥ 44 pt. Contrast pairs from the handoff are respected (no meaningful text at ≤ .35 alpha).
+  - _Status 2026-11-21. Screen readers can focus and activate library, album, song, and queue items. Playback position and EQ bands expose adjustable actions. Flutter tests check selection, activation, and hit sizes. Android native accessibility actions selected and played an album with TalkBack active. Physical VoiceOver and TalkBack reviews remain open. See ADR-0032._
+  - _Physical Android TalkBack verification. On the Samsung tablet, a right swipe moved focus from Now Playing to Albums and a double-tap opened the seeded album grid. VoiceOver and Android phone verification remain open._
   - _Flutter semantics tests and a physical Android tablet TalkBack pass are recorded. The physical VoiceOver review required by ADR-0032 on the mobile branch remains open._
+
+The M3 implementation branch passed all nine [hosted CI jobs](https://github.com/s4njee/mytunes/actions/runs/44889817555) at commit `64b86c2`, including Android emulator integration and the unsigned iOS build.
 
 **M3 exit:** on a physical iPhone and Android phone, with a dev-seeded library, all five screens in both themes pass golden tests. Background playback works. The owner does a "feel review" of the wheel and signs it off.
 
@@ -512,12 +562,13 @@ _The completed mobile stories were verified on draft PR #1, not merged to `main`
 
 ### M4 — Sync v1
 
-_Working end to end on the QR pairing path. The `m4/wifi-sync` worktree records a real iPhone 13 Pro pairing and Wi-Fi sync at about 17 MB/s on 2026-12-04. A focused local rerun passed 29 Rust sync tests, 8 Flutter pairing and sync screen tests, and 3 desktop UI tests. The child checkmarks below track verified pieces. Story checkboxes still follow §9, and no hosted CI run is recorded for this branch._
+_The committed sync core is on local `main`. The uncommitted Flutter pairing and sync screens, the mirrored desktop progress view and their design records remain in the `m4/wifi-sync` worktree. That worktree records a real iPhone 13 Pro pairing and Wi-Fi sync at about 17 MB/s on 2026-12-04. A focused local rerun there passed 29 Rust sync tests, 8 Flutter tests, and 3 desktop UI tests. The child checkmarks track verified pieces in both locations. Full stories still follow §9, and no hosted sync CI run is recorded._
 
 #### E8 Sync protocol & desktop server
 - [ ] **E8.S1 Protocol spec.** As both implementers, I want a written spec so that client and server agree.
   - AC1: `docs/sync-protocol.md` fully specifies §3.3: endpoints, JSON schemas, error codes, state machine, merge semantics, versioning, security model.
   - AC2: `mt-sync-proto` contains the types and **pure** functions `plan_sync(desktop_state, device_state, selection) -> SyncPlan` and `apply_events(...)`, with property tests (proptest): the plan never exceeds the free-space budget, never removes a track the selection includes, and is idempotent 🧪.
+  - _Status 2026-12-03: `docs/sync-protocol.md` specifies v1, and ADR-0033 records the changes from §3.3: album-batch commits, a binary have-list, HTTP/2 overlap, fingerprint authorization at the HTTP layer, and SPAKE2 for the six-word code. `mt-sync-proto` implements the have-list codec, `plan_sync` and `apply_events`, with 9 unit tests and 8 properties (512 cases each): within budget, current tracks untouched, every selected track accounted for once, bounded album-contiguous batches, order-independent, idempotent re-plan, and order-independent idempotent event merging. Not yet ticked: hosted CI hasn't run on branch `m4/wifi-sync`._
   - [x] Protocol v1 and its deviations are documented in `docs/sync-protocol.md` and ADR-0033 on the sync branch.
   - [x] The planner and event merge are implemented. All eight property tests passed locally, including space budget, preservation of current selected tracks, and idempotence. Hosted CI verification is pending.
 - [ ] **E8.S2 Desktop sync server.** As a desktop user, I want my computer to offer sync on my LAN only when I allow it so that it's safe.
@@ -525,6 +576,7 @@ _Working end to end on the QR pairing path. The `m4/wifi-sync` worktree records 
   - AC2: rustls with an rcgen self-signed server cert (generated once and stored in the app data dir). Client certs are required and checked against `devices.cert_fingerprint` for all routes except `/v1/hello` and `/v1/pair` 🧪.
   - AC3: Advertises `_mytunes._tcp` via mdns-sd while enabled. Stops advertising when disabled.
   - AC4: Integration test: in-process server and `mt-sync-client` complete pair → sync → commit using fixtures 🧪.
+  - _Status 2026-12-03: `mt-sync-server` runs inside the desktop app. It uses TLS 1.3 (rustls/ring), self-signed P-256 identities (rcgen, key file 0600), fingerprint authorization at the HTTP layer, HTTP/2 via hyper-util, the v1 endpoints from `docs/sync-protocol.md`, single-use QR pairing tokens rate-limited to 5/min, 15-minute sessions and mDNS. `mt-sync-client` has pinned TLS, overlapped `Range`-resumable downloads, blake3 verification and strict `rel_path` validation. AC4: two end-to-end tests pass. They cover pair, sync, commit and an empty re-plan, HTTP/2 negotiation, event idempotence, single-use tokens, an unpaired client (401), a wrong pin (handshake fails), and resume plus corruption detection. The desktop Preferences panel has an **Allow Wi-Fi sync** toggle, persisted, with a running-port status. The server starts at launch when enabled and stops on exit. The real-webview smoke test passes. Still open: AC1's "on after the first pairing" (arrives with E8.S3's pairing sheet); the server binds all IPv4 interfaces rather than LAN-only addresses (pinned mutual TLS and pairing gating still apply); AC3's mDNS advertisement hasn't been checked against a real phone; hosted CI hasn't run on `m4/wifi-sync`._
   - [x] The server runs inside Tauri with a persistent Wi-Fi sync toggle. The LAN advertisement resolved in a separate Linux Avahi check. The listener still binds all IPv4 interfaces rather than limiting the bind to LAN addresses.
   - [x] Rust integration tests passed for mutual TLS, certificate pinning, pair → sync → commit, an empty second sync, interrupted downloads and corruption detection.
 - [ ] **E8.S3 Pairing UI (desktop).** As a desktop user, I want to pair a phone by scanning a code so that setup takes seconds.
@@ -532,6 +584,7 @@ _Working end to end on the QR pairing path. The `m4/wifi-sync` worktree records 
   - AC2: On success the sheet shows "Paired with <device name>", and the device appears in the source list under DEVICES.
   - AC3: Wrong or expired tokens are rejected. More than 5 attempts per minute → 429 🧪.
   - AC4: Device ▸ "Forget this device" revokes the fingerprint. The phone then gets 401 and shows "This phone is no longer paired".
+  - _Status 2026-12-03: **Pair a Phone…** in the sidebar's Devices group turns Wi-Fi sync on (AC1 of E8.S2) and opens a sheet with the QR code (`mytunes-pair:1:` + base64url JSON, rendered with `qrcode`), a 5:00 countdown, a New Code button on expiry, and this machine's LAN addresses. Virtual interfaces (Docker, bridges, veth, VMs) are filtered out and at most 4 are listed. A `device-paired` event shows "Paired with <name>" and adds the phone to Devices. Preferences › Devices lists paired phones with a two-step Forget; deleting the device row cascades its synced tracks, and its next request gets 401. Checked in the real app on WebKitGTK through WebDriver with a throwaway data directory: the QR renders, and Avahi resolves `_mytunes._tcp` on `wlan0` at 192.168.50.4. Tests: QR text round-trip, pairing broadcast and LAN hosts end to end, device list and forget cascade, and a frontend pairing-and-forget flow. Still open: the **six-word fallback code** (SPAKE2 plus a licensed word list), hosted CI, and the phone side (E9.S2). Known quirk: mdns-sd also answers on Docker bridge and veth interfaces; harmless, since phones can't reach them. The owner's compact-chrome changes from the same session are in ADR-0034._
   - [x] The desktop shows a single-use QR code with a five-minute countdown, adds a paired phone to Devices, and supports forgetting it. The six-word fallback and the dedicated revocation message on the phone are still open.
 
 #### E9 Device sync (desktop UI + phone client)
@@ -540,13 +593,13 @@ _Working end to end on the QR pairing path. The `m4/wifi-sync` worktree records 
   - AC2: Music tab options: ◉ Entire music library ○ Selected playlists, artists, albums and genres (checkable lists) ○ Manually manage music (M5, E11.S4). ☐ Only sync checked songs (uses the ✓ column). Reserve free space: [1 GB ▾].
   - AC3: As options change, the bar shows the projected usage. If the selection exceeds the budget, the bar turns to an "over capacity" state and Sync is disabled with "Not enough space on <device>: remove X GB" 🧪 (plan_sync).
   - AC4: A "Sync" button plus auto-sync when the phone connects with the app open (preference, default on).
-  - [x] Selecting a paired phone opens its desktop sync view with live progress and last-sync information (ADR-0036 in the sync worktree). The capacity bar, library selection and desktop sync controls are not implemented by this view.
+  - [x] In the sync worktree, selecting a paired phone opens its desktop sync view with live progress and last-sync information (ADR-0036 in the sync worktree). The capacity bar, library selection and desktop sync controls are not implemented by this view.
 - [ ] **E9.S2 Phone pairing flow.** 🎨 design-gate. As a phone user, I want to pair with my computer easily so that I can get music on.
   - AC1: Empty-library state on first launch: header eyebrow `Library`, a Menu-styled row list with "Pair with computer" as the only selectable item and help text using the Menu row font. (Design gap: needs owner approval.)
   - AC2: "Pair with computer" opens the camera (mobile_scanner) to scan the QR. "Enter code instead" accepts the 6-word code and discovers the desktop via bonsoir.
   - AC3: iOS local-network and camera permission strings are present and human-friendly. Denial shows how to enable it in Settings.
   - AC4: On success, the phone stores the desktop fingerprint and its own key pair in the platform secure store (Keychain / Android Keystore via `flutter_secure_storage`) and starts the first sync.
-  - [x] The owner approved the empty-state and pairing screens (ADR-0035). QR pairing, paste, camera error recovery and the path to the first sync are implemented. The worktree records a successful Android emulator rehearsal and a real iPhone Wi-Fi sync.
+  - [x] The owner approved the empty-state and pairing screens (ADR-0035). QR pairing, paste, camera error recovery and the path to the first sync are implemented in the sync worktree. The worktree records a successful Android emulator rehearsal and a real iPhone Wi-Fi sync.
   - _Still open: six-word Bonjour pairing, local-network denial guidance, and moving the paired desktop's fingerprint from device settings into secure storage. The phone's own identity already uses secure storage._
 - [ ] **E9.S3 Sync client & atomic commit.** As a phone user, I want sync to never leave my library broken so that I can trust it.
   - AC1: Implements the §3.3 session in `mt-sync-client`. Files go to `tmp/`, are blake3-verified, then renamed into `music/<2-char-prefix>/<track_id>.<ext>`.
@@ -554,14 +607,15 @@ _Working end to end on the QR pairing path. The `m4/wifi-sync` worktree records 
   - AC3: Killing the app at any point (tested at 10 injected crash points) leaves the previous library fully playable, and the next sync resumes without re-downloading verified files 🧪.
   - AC4: Storage: iOS `Library/Application Support/Music` with `isExcludedFromBackup=true`. Android `getExternalFilesDir(MUSIC)` (app-specific, no permissions).
   - AC5: Sync is allowed only while the app is in the foreground. Backgrounding pauses it. Returning resumes it. The screen is kept awake during sync (wakelock_plus).
+  - _Status 2026-12-03: The Rust side is done in `mt-sync-client::device`. Device schema V2 adds `sync_staged_tracks`. `sync_device` sends the have-list and unacknowledged events (acknowledging them locally). It then stages the plan in one transaction: removals, in-place metadata for kept tracks, and invisible staged rows for incoming tracks. Downloads overlap; each verified album, with its artwork, is published in its own transaction, and the desktop is told. After commit, `finish` clears staging and deletes unreferenced files. Cancellation is checked at the single publish point. A race found by repeated runs (a download finishing just after Cancel could still publish) is fixed: 0 failures in 20 runs. The planner skips byte-identical files as `duplicate`; the idempotence property caught a first version that wasn't stable. `mt-ffi::api::sync` exposes `sync_new_identity`, `sync_parse_qr`, `sync_pair` (tries each QR address in order) and `sync_run` (streams progress, cancellable; the last update carries the report). Bindings are regenerated. Tests: a full sync (albums, artwork, duplicates, progress order, a 0-byte resync, a phone play reaching the desktop), cancel after the first album then resume, and a crash after staging plus a mid-download resume with removal cleanup. All three assert the invariant that every visible track's file exists at its size and hash. There's also a bridge pairing test against a real server. **Still open:** AC3's "10 injected crash points" (3 interruption scenarios are covered); AC4's `isExcludedFromBackup` on iOS, and the Android location (the app currently uses Application Support / the internal files dir rather than `getExternalFilesDir`); AC5's foreground-only behaviour and wakelock (Flutter, with E9.S4); and the app doesn't yet record play events (E9.S5)._
   - [x] The client verifies downloads and publishes whole albums atomically per ADR-0033, replacing the original single final commit. Local tests passed for cancel and resume, crash recovery, orphan cleanup and a zero-byte repeat sync.
   - [x] Foreground pause and resume pass a Flutter widget test. The worktree uses native keep-awake calls and configures iOS backup exclusion. The ten-crash-point matrix, Android external music directory and device-level lifecycle verification remain open.
 - [ ] **E9.S4 Sync screen (phone).** 🎨 design-gate. As a phone user, I want to see sync progress so that I know what's happening.
   - AC1: A full-screen state replaces the display area (the wheel is inert except MENU = "Cancel sync?" confirm): eyebrow `Syncing`, the desktop name, "Do not disconnect." in Plex Sans 600, a progress bar using the Now Playing progress style, "Copying 12 of 340" in mono, and the current track title.
   - AC2: Cancel leaves the previous library intact (rollback semantics of E9.S3).
   - AC3: Completion shows "Sync complete" for 1.5 s, then returns to Menu with updated counts.
-  - [x] The approved screen shows live progress and completion, then returns to Menu. Stop confirmation and keeping finished albums are covered by local widget and integration tests (ADR-0033 and ADR-0035).
-  - [x] The desktop mirrors phone sync progress using server events. The local UI test passed for copying, completion and interruption (ADR-0036).
+  - [x] In the sync worktree, the approved phone screen shows live progress and completion, then returns to Menu. Stop confirmation and keeping finished albums are covered by local widget and integration tests (ADR-0033 and ADR-0035).
+  - [x] The worktree desktop app mirrors phone sync progress using server events. The local UI test passed for copying, completion and interruption (ADR-0036).
 - [ ] **E9.S5 Play stats round-trip.** As a user, I want plays on my phone to count on my computer so that smart playlists like "Most Played" stay true.
   - AC1: The phone records play events (same ≥ 50% / 4 min rule as E7.S6), skips, and rating changes into `events` 🧪.
   - AC2: The desktop applies them idempotently. Re-sending the same batch changes nothing 🧪.
@@ -570,7 +624,7 @@ _Working end to end on the QR pairing path. The `m4/wifi-sync` worktree records 
 - [ ] **E9.S6 Device reporting & eject.** As a desktop user, I want to see when my phone is connected so that I know sync is possible.
   - AC1: The device row shows online/offline (mDNS presence or last request < 60 s) and a ⏏ "Disconnect" that ends any session cleanly.
   - AC2: The phone reports free/capacity bytes at each `begin`. The capacity bar reflects it.
-  - [x] The phone sends free and total storage at the start of sync. The desktop retains the figures and lists paired devices after restart. Online/offline, Disconnect and display of the capacity bar are still open.
+  - [x] The sync client sends free and total storage at the start of sync. The desktop retains the figures and the sync worktree lists paired devices after restart. Online/offline, Disconnect and display of the capacity bar are still open.
 
 **M4 exit:** from a fresh install, pair, sync 2,000 tracks (≈ 10 GB) over 5 GHz Wi-Fi in < 15 min, play them, sync again with no changes in < 10 s, listen, sync, and see play counts on the desktop.
 
@@ -703,12 +757,13 @@ _Working end to end on the QR pairing path. The `m4/wifi-sync` worktree records 
 | R7 | Lossless libraries exceed phone space | Poor experience | Capacity bar and reserve. **Backlog:** transcode-on-sync (E-B2). |
 | R8 | Webview engine differences (WebKit vs Chromium) | CSS bugs on one OS | E2E on Linux and Windows. Manual macOS check per release. Conservative CSS. |
 | Q1 | Default theme: follow system (handoff) or always light 2a? | — | **Default: follow system.** Owner to confirm. |
-| Q2 | ~~Is "Songs" a full song list or Queue?~~ **Resolved: a full, paged song list.** | — | ADR-0030 on the mobile branch. |
-| Q3 | ~~How should the wheel reach the EQ status rows?~~ **Resolved: press centre after band 5.** | — | ADR-0031 on the mobile branch. |
+| Q2 | ~~Is "Songs" a full song list or Queue?~~ **Resolved: a full, paged song list.** | — | ADR-0030. |
+| Q3 | ~~How should the wheel reach the EQ status rows?~~ **Resolved: press centre after band 5.** | — | ADR-0031. |
 | Q4 | Desktop platforms priority order? | — | Assumed Linux → macOS → Windows. |
 | Q5 | ~~Project licence?~~ **Decided: `MIT OR Apache-2.0`** (owner, 2026-11-18). | — | Record in ADR-0006. Dependencies must be permissive or weak-copyleft (MPL-2.0 is fine, e.g. symphonia). Strong copyleft (GPL, AGPL) is not allowed. |
-| Q6 | How will the offline Mac obtain a development provisioning profile for MyTunes? | Blocks physical iPhone validation in E1.S2/E1.S3 | A signing identity exists, but cached profiles belong to a different app. Owner must provision the MyTunes bundle ID with Xcode when the Mac can reach Apple, or supply an existing matching profile. |
-| Q7 | Does the 1.5% mobile golden limit use exact matching or Pixelmatch's standard colour and anti-aliasing handling? | Blocks E5.S1 golden sign-off | Owner to confirm. The current test uses exact matching. |
+| Q6 | ~~Where can we obtain the original 1a and 2a viewport PNGs?~~ | E0.S3 reference delivery and E5.S1 visual sign-off | The original runtime was available in the earlier checkout. The twenty viewport exports are committed in `design/handoff/screens/`. See [the comparison instructions](design/handoff/README.md#mobile-screenshot-comparisons). |
+| Q7 | Should the 1.5% limit use exact pixel matching or standard Pixelmatch handling for colour and anti-aliasing? | E5.S1 golden sign-off across browser and Flutter renderers | Owner to confirm the comparison method. The current automated comparison uses exact pixels. |
+| Q8 | Can the remaining E1 physical iPhone tests run on free Personal Team provisioning? | Physical-device spike exit | An app pairing and transfer were later recorded in M4. The E1.S3 Bonjour, background/resume, and provisioning checklist still needs its own evidence. |
 
 ---
 

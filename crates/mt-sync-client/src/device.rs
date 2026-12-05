@@ -1,0 +1,569 @@
+//! The phone's side of a sync (E9.S3): reads and writes the device library.
+//!
+//! [`sync_device`] runs one whole session against a paired desktop:
+//!
+//! 1. send the have-list and unacknowledged play/skip/rating events;
+//! 2. fetch the plan and **stage** it: removals and metadata in one transaction,
+//!    with rows for tracks not yet downloaded kept invisible in
+//!    `sync_staged_tracks`;
+//! 3. download files with several in flight; when an album's files are all
+//!    verified, **publish** it (artwork plus its staged rows) in one small
+//!    transaction;
+//! 4. **commit** with the desktop, then **finish**: clear staging and delete
+//!    files no track refers to.
+//!
+//! Interrupting at any point (crash, cancel, network loss) leaves `tracks` a set
+//! of complete, playable albums. The next sync resumes: verified files and
+//! partial downloads are reused, published albums aren't planned again.
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use mt_db::device::DeviceStore;
+use mt_sync_proto::have::HaveEntry;
+use mt_sync_proto::wire::{BeginRequest, EventPayload, PlanResponse, WireBatch, WireEvent};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::{SyncClient, SyncError, safe_rel_path};
+
+/// Shape of the track rows this build sends in `begin` (`schema_v`).
+pub const DEVICE_ROW_FORMAT: u32 = 1;
+
+/// Columns of a device `tracks` row that metadata pages may set.
+const TRACK_COLUMNS: &[&str] = &[
+    "id",
+    "rel_path",
+    "file_rev",
+    "size_bytes",
+    "codec",
+    "sample_rate",
+    "bit_depth",
+    "bitrate",
+    "channels",
+    "duration_ms",
+    "title",
+    "artist",
+    "album_artist",
+    "album",
+    "composer",
+    "genre",
+    "year",
+    "track_no",
+    "track_total",
+    "disc_no",
+    "disc_total",
+    "compilation",
+    "rating",
+    "rating_updated_at",
+    "play_count",
+    "skip_count",
+    "last_played_at",
+    "date_added",
+    "replaygain_track_db",
+    "replaygain_album_db",
+    "artwork_id",
+];
+
+type Result<T> = std::result::Result<T, SyncError>;
+
+fn db_error(error: impl std::fmt::Display) -> SyncError {
+    SyncError::Io(std::io::Error::other(format!("device library: {error}")))
+}
+
+/// Storage figures the phone reports in `begin`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Storage {
+    /// Total capacity in bytes.
+    pub capacity_bytes: u64,
+    /// Free bytes now.
+    pub free_bytes: u64,
+    /// Bytes the owner wants kept free.
+    pub reserve_bytes: u64,
+}
+
+/// What the sync screen shows (E9.S4).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncProgress {
+    /// Talking to the desktop before any files move.
+    Preparing,
+    /// The plan is known.
+    Planned {
+        /// Files to download.
+        files: u32,
+        /// Bytes to download.
+        bytes: u64,
+        /// Tracks removed from the phone.
+        removed: u32,
+    },
+    /// An album was published.
+    AlbumReady {
+        /// Files published so far.
+        files_done: u32,
+        /// All files in the plan.
+        files_total: u32,
+        /// Bytes published so far.
+        bytes_done: u64,
+        /// All bytes in the plan.
+        bytes_total: u64,
+        /// A title from the album, for display.
+        title: Option<String>,
+    },
+    /// Done; the desktop recorded the sync.
+    Complete,
+}
+
+/// Outcome of [`sync_device`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SyncSummary {
+    /// Albums (batches) published.
+    pub batches: u32,
+    /// Tracks added or replaced.
+    pub added: u32,
+    /// Tracks removed.
+    pub removed: u32,
+    /// Bytes fetched over the network (excludes files reused from earlier attempts).
+    pub downloaded_bytes: u64,
+    /// Phone events the desktop acknowledged.
+    pub events_acked: u32,
+    /// Selected tracks left out, by reason.
+    pub skipped: Vec<(Uuid, String)>,
+    /// Files deleted because nothing refers to them any more.
+    pub files_deleted: u32,
+}
+
+/// The phone's identity in a session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeviceSession {
+    /// The paired device id.
+    pub device_id: Uuid,
+    /// Storage figures.
+    pub storage: Storage,
+    /// Files downloading at once (the protocol suggests 4).
+    pub concurrency: usize,
+}
+
+/// Everything the phone holds, for the have-list.
+///
+/// # Errors
+///
+/// A storage error if the library can't be read.
+pub fn have_list(db: &Connection) -> Result<Vec<HaveEntry>> {
+    let mut statement = db
+        .prepare("SELECT id, file_rev FROM tracks")
+        .map_err(db_error)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+        .map_err(db_error)?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, rev) = row.map_err(db_error)?;
+        // Development-seeded tracks have UUIDs too; anything else can't be synced.
+        if let Ok(uuid) = Uuid::parse_str(&id) {
+            out.push(HaveEntry {
+                track: *uuid.as_bytes(),
+                file_rev: u32::try_from(rev).unwrap_or(0),
+            });
+        }
+    }
+    Ok(out)
+}
+
+/// Unacknowledged phone events in wire form. Events whose payload doesn't fit
+/// the wire shape are sent with an empty payload; the desktop acknowledges and
+/// drops them, so they don't block the log.
+///
+/// # Errors
+///
+/// A storage error if the event log can't be read.
+pub fn pending_events(db: &Connection, limit: u32) -> Result<Vec<WireEvent>> {
+    let events = DeviceStore::new(db)
+        .pending_events(limit)
+        .map_err(db_error)?;
+    Ok(events
+        .into_iter()
+        .map(|event| WireEvent {
+            event_id: event.event_id,
+            ts: event.ts,
+            kind: match event.kind {
+                mt_db::device::DeviceEventKind::Play => "play",
+                mt_db::device::DeviceEventKind::Skip => "skip",
+                mt_db::device::DeviceEventKind::Rating => "rating",
+                mt_db::device::DeviceEventKind::OnTheGo => "otg",
+            }
+            .to_owned(),
+            payload: serde_json::from_value::<EventPayload>(Value::Object(event.payload))
+                .unwrap_or_default(),
+        })
+        .collect())
+}
+
+/// Stages a plan in one transaction: delete removed tracks, update metadata of
+/// kept tracks in place, and stage rows for tracks still to download.
+///
+/// # Errors
+///
+/// A storage error; nothing is applied then.
+pub fn stage(db: &mut Connection, plan: &PlanResponse, rows: &[Value]) -> Result<()> {
+    let plan_id = plan.plan_id.to_string();
+    let tx = db.transaction().map_err(db_error)?;
+    tx.execute(
+        "DELETE FROM sync_staged_tracks WHERE plan_id <> ?1",
+        [&plan_id],
+    )
+    .map_err(db_error)?;
+    for removed in &plan.remove {
+        tx.execute("DELETE FROM tracks WHERE id = ?1", [removed.to_string()])
+            .map_err(db_error)?;
+    }
+    let incoming: HashSet<Uuid> = plan
+        .batches
+        .iter()
+        .flat_map(|b| &b.files)
+        .map(|f| f.track)
+        .collect();
+    for row in rows {
+        let Some(id) = row.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let Ok(uuid) = Uuid::parse_str(id) else {
+            continue;
+        };
+        if incoming.contains(&uuid) {
+            let rel_path = row
+                .get("rel_path")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            tx.execute(
+                "INSERT OR REPLACE INTO sync_staged_tracks (id, plan_id, rel_path, row) VALUES (?1, ?2, ?3, ?4)",
+                params![id, plan_id, rel_path, row.to_string()],
+            )
+            .map_err(db_error)?;
+        } else {
+            update_metadata(&tx, row)?;
+        }
+    }
+    DeviceStore::new(&tx)
+        .set_state("sync.plan", &Value::String(plan_id))
+        .map_err(db_error)?;
+    tx.commit().map_err(db_error)
+}
+
+/// Updates a kept track's metadata (never its file columns).
+fn update_metadata(tx: &rusqlite::Transaction<'_>, row: &Value) -> Result<()> {
+    let Some(id) = row.get("id").and_then(Value::as_str) else {
+        return Ok(());
+    };
+    let columns: Vec<&str> = TRACK_COLUMNS
+        .iter()
+        .copied()
+        .filter(|c| !matches!(*c, "id" | "rel_path" | "file_rev" | "size_bytes"))
+        .collect();
+    let sql = format!(
+        "UPDATE tracks SET {} WHERE id = ?1",
+        columns
+            .iter()
+            .enumerate()
+            .map(|(i, c)| format!("{c} = ?{}", i + 2))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    let mut values: Vec<rusqlite::types::Value> = vec![id.to_owned().into()];
+    values.extend(columns.iter().map(|c| sql_value(row.get(*c))));
+    tx.execute(&sql, rusqlite::params_from_iter(values))
+        .map_err(db_error)?;
+    Ok(())
+}
+
+fn sql_value(value: Option<&Value>) -> rusqlite::types::Value {
+    use rusqlite::types::Value as Sql;
+    match value {
+        Some(Value::Bool(b)) => Sql::Integer(i64::from(*b)),
+        Some(Value::Number(n)) => n
+            .as_i64()
+            .map(Sql::Integer)
+            .or_else(|| n.as_f64().map(Sql::Real))
+            .unwrap_or(Sql::Null),
+        Some(Value::String(s)) => Sql::Text(s.clone()),
+        _ => Sql::Null,
+    }
+}
+
+/// Publishes one verified album: inserts its artwork and moves its staged rows
+/// into `tracks`, in one transaction. Every file must exist under `root` with
+/// its planned size, or nothing is published.
+///
+/// # Errors
+///
+/// A storage error, or [`SyncError::Malformed`] if a staged row is missing.
+pub fn publish(
+    db: &mut Connection,
+    root: &Path,
+    batch: &WireBatch,
+    artwork: &[(String, u8, Vec<u8>)],
+) -> Result<()> {
+    for file in &batch.files {
+        let path = root.join(safe_rel_path(&file.rel_path, &file.hash)?);
+        let size = std::fs::metadata(&path)
+            .map(|m| m.len())
+            .unwrap_or(u64::MAX);
+        if size != file.size {
+            return Err(SyncError::Malformed(format!(
+                "{} is not complete",
+                file.rel_path
+            )));
+        }
+    }
+    let tx = db.transaction().map_err(db_error)?;
+    // Artwork id -> (300 px JPEG, 600 px JPEG); both are needed to store a row.
+    type ThumbPair<'a> = (Option<&'a [u8]>, Option<&'a [u8]>);
+    let mut pairs: std::collections::HashMap<&str, ThumbPair<'_>> =
+        std::collections::HashMap::new();
+    for (id, class, jpeg) in artwork {
+        let entry = pairs.entry(id.as_str()).or_default();
+        match class {
+            3 => entry.0 = Some(jpeg),
+            6 => entry.1 = Some(jpeg),
+            _ => {}
+        }
+    }
+    for (id, pair) in pairs {
+        if let (Some(small), Some(large)) = pair {
+            tx.execute(
+                "INSERT OR REPLACE INTO artwork (id, thumb_300, thumb_600) VALUES (?1, ?2, ?3)",
+                params![id, small, large],
+            )
+            .map_err(db_error)?;
+        }
+    }
+    let placeholders = (1..=TRACK_COLUMNS.len())
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let insert = format!(
+        "INSERT OR REPLACE INTO tracks ({}) VALUES ({placeholders})",
+        TRACK_COLUMNS.join(", ")
+    );
+    for file in &batch.files {
+        let id = file.track.to_string();
+        let staged: Option<String> = tx
+            .query_row(
+                "SELECT row FROM sync_staged_tracks WHERE id = ?1",
+                [&id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(db_error)?;
+        let staged =
+            staged.ok_or_else(|| SyncError::Malformed(format!("no metadata for track {id}")))?;
+        let mut row: Value =
+            serde_json::from_str(&staged).map_err(|e| SyncError::Malformed(e.to_string()))?;
+        if let Some(object) = row.as_object_mut() {
+            // The file just verified is the source of truth for these.
+            object.insert("rel_path".into(), Value::String(file.rel_path.clone()));
+            object.insert("file_rev".into(), Value::from(file.rev));
+            object.insert("size_bytes".into(), Value::from(file.size));
+            if object
+                .get("artwork_id")
+                .and_then(Value::as_str)
+                .is_some_and(|art| {
+                    tx.query_row("SELECT 1 FROM artwork WHERE id = ?1", [art], |_| Ok(()))
+                        .optional()
+                        .ok()
+                        .flatten()
+                        .is_none()
+                })
+            {
+                object.insert("artwork_id".into(), Value::Null);
+            }
+        }
+        let values: Vec<rusqlite::types::Value> = TRACK_COLUMNS
+            .iter()
+            .map(|c| sql_value(row.get(*c)))
+            .collect();
+        tx.execute(&insert, rusqlite::params_from_iter(values))
+            .map_err(db_error)?;
+        tx.execute("DELETE FROM sync_staged_tracks WHERE id = ?1", [&id])
+            .map_err(db_error)?;
+    }
+    tx.commit().map_err(db_error)
+}
+
+/// After a committed sync: clears staging and deletes files under `music/`
+/// that no track refers to, including leftover partial downloads.
+///
+/// # Errors
+///
+/// A storage error if the library can't be read or staging can't be cleared.
+pub fn finish(db: &Connection, root: &Path) -> Result<u32> {
+    db.execute("DELETE FROM sync_staged_tracks", [])
+        .map_err(db_error)?;
+    let mut referenced = HashSet::new();
+    {
+        let mut statement = db
+            .prepare("SELECT rel_path FROM tracks")
+            .map_err(db_error)?;
+        let rows = statement
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(db_error)?;
+        for row in rows {
+            referenced.insert(root.join(row.map_err(db_error)?));
+        }
+    }
+    let mut deleted = 0;
+    let music = root.join("music");
+    let Ok(prefixes) = std::fs::read_dir(&music) else {
+        return Ok(0);
+    };
+    for prefix in prefixes.flatten() {
+        let Ok(files) = std::fs::read_dir(prefix.path()) else {
+            continue;
+        };
+        for file in files.flatten() {
+            let path = file.path();
+            if file.file_type().is_ok_and(|t| t.is_file())
+                && !referenced.contains(&path)
+                && std::fs::remove_file(&path).is_ok()
+            {
+                deleted += 1;
+            }
+        }
+        let _ = std::fs::remove_dir(prefix.path());
+    }
+    Ok(deleted)
+}
+
+/// Runs one whole sync session. `db_path` is the device library and `root` the
+/// directory media paths resolve against (the database's directory).
+/// `cancel` stops the session between files; finished albums stay.
+///
+/// # Errors
+///
+/// [`SyncError::Cancelled`] if cancelled, or the first network, server or
+/// storage error. The library stays consistent in every case.
+pub async fn sync_device(
+    client: &SyncClient,
+    db_path: &Path,
+    root: &Path,
+    session: &DeviceSession,
+    cancel: Arc<AtomicBool>,
+    mut progress: impl FnMut(SyncProgress) + Send,
+) -> Result<SyncSummary> {
+    let check = |cancel: &AtomicBool| {
+        if cancel.load(Ordering::Relaxed) {
+            Err(SyncError::Cancelled)
+        } else {
+            Ok(())
+        }
+    };
+    progress(SyncProgress::Preparing);
+    let mut db = mt_db::open_device(db_path).map_err(db_error)?;
+    let have = have_list(&db)?;
+    let begin = client
+        .begin(&BeginRequest {
+            device_id: session.device_id,
+            schema_v: DEVICE_ROW_FORMAT,
+            capacity_bytes: session.storage.capacity_bytes,
+            free_bytes: session.storage.free_bytes,
+            reserve_bytes: session.storage.reserve_bytes,
+            track_count: have.len() as u64,
+            last_plan_id: None,
+        })
+        .await?;
+    let sid = begin.session;
+    client.put_have(&sid, &have).await?;
+
+    let mut summary = SyncSummary::default();
+    loop {
+        let events = pending_events(&db, 5_000)?;
+        if events.is_empty() {
+            break;
+        }
+        let acked = client.send_events(&sid, &events).await?;
+        DeviceStore::new(&db)
+            .acknowledge_events(&acked)
+            .map_err(db_error)?;
+        summary.events_acked += acked.len() as u32;
+        if acked.len() < events.len() {
+            break;
+        }
+    }
+    check(&cancel)?;
+
+    let plan = client.plan(&sid).await?;
+    let mut rows = Vec::new();
+    for page in 0..plan.metadata_pages {
+        rows.extend(client.metadata_page(&sid, page).await?);
+    }
+    stage(&mut db, &plan, &rows)?;
+    summary.removed = plan.remove.len() as u32;
+    summary.skipped = plan
+        .skipped
+        .iter()
+        .map(|s| (s.track, s.reason.clone()))
+        .collect();
+    let files_total: u32 = plan.batches.iter().map(|b| b.files.len() as u32).sum();
+    progress(SyncProgress::Planned {
+        files: files_total,
+        bytes: plan.bytes_to_add,
+        removed: summary.removed,
+    });
+
+    let titles: std::collections::HashMap<Uuid, String> = rows
+        .iter()
+        .filter_map(|r| {
+            Some((
+                Uuid::parse_str(r.get("id")?.as_str()?).ok()?,
+                r.get("title")?.as_str()?.to_owned(),
+            ))
+        })
+        .collect();
+    let mut files_done = 0u32;
+    let mut bytes_done = 0u64;
+    let report = crate::run_plan_with(
+        client,
+        &sid,
+        &plan,
+        root,
+        session.concurrency,
+        &cancel,
+        |batch, art| {
+            publish(&mut db, root, batch, art)?;
+            files_done += batch.files.len() as u32;
+            bytes_done += batch.bytes;
+            summary.added += batch.files.len() as u32;
+            summary.batches += 1;
+            progress(SyncProgress::AlbumReady {
+                files_done,
+                files_total,
+                bytes_done,
+                bytes_total: plan.bytes_to_add,
+                title: batch
+                    .files
+                    .first()
+                    .and_then(|f| titles.get(&f.track).cloned()),
+            });
+            Ok(())
+        },
+    )
+    .await?;
+    summary.downloaded_bytes = report.downloaded_bytes;
+    check(&cancel)?;
+
+    client.commit(&sid, plan.plan_id).await?;
+    summary.files_deleted = finish(&db, root)?;
+    progress(SyncProgress::Complete);
+    Ok(summary)
+}
+
+/// The directory media paths resolve against: the device database's folder.
+pub fn library_root(db_path: &Path) -> PathBuf {
+    db_path
+        .parent()
+        .map_or_else(PathBuf::new, Path::to_path_buf)
+}
