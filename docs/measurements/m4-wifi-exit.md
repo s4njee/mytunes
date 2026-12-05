@@ -56,6 +56,19 @@ only and does not include physical transfer timings.
 | Desktop play count and Last Played after resync | Not run |
 | iOS camera and Local Network denial and recovery | Not run |
 
+## Android release preparation
+
+The signed ARM64 test APK uses a separate Android application ID so it can
+start with an empty library without replacing an existing MyTunes Pod
+installation. The packaged manifest declares Camera and Internet access.
+
+On an Android 16 emulator, the release build waited at the camera prompt for
+20 seconds, then showed **Open Settings** after denial. That action opened
+the test app’s permissions. After granting camera access there and returning
+to MyTunes Pod, the QR scanner opened again without a paste or manual-code
+option. The emulated camera did not complete a pair. This is an Android
+permission recovery check, not evidence for the physical run above.
+
 ## Native loopback rehearsal
 
 This optional diagnostic imports the same 2,000 WAVs into a new desktop
