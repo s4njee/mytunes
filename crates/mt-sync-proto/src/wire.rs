@@ -297,6 +297,7 @@ mod tests {
         let text = qr.to_qr_text();
         assert!(text.starts_with(PAIRING_QR_PREFIX));
         assert_eq!(PairingQr::from_qr_text(&text), Some(qr));
+        assert_eq!(PairingQr::from_qr_text("one two three four five six"), None);
         assert_eq!(PairingQr::from_qr_text("https://example.com"), None);
         assert_eq!(PairingQr::from_qr_text("mytunes-pair:1:%%%"), None);
     }

@@ -324,7 +324,7 @@ test("pairing a phone shows the code, announces the phone, and Forget removes it
   // Startup registers the event listeners before loading the first view.
   await waitFor(() => expect(screen.getByRole("status").textContent).toBe("0 songs, 0 min, 0 B"));
   fireEvent.click(await screen.findByRole("button", { name: "Pair a Phone…" }));
-  expect(await screen.findByRole("img", { name: "Pairing code for Test PC" })).toBeDefined();
+  expect(await screen.findByRole("img", { name: "Pairing QR code for Test PC" })).toBeDefined();
   expect(screen.getByText(/Code expires in [45]:\d\d/)).toBeDefined();
   expect(screen.getByText(/192\.168\.50\.10:47123/)).toBeDefined();
 

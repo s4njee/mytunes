@@ -17,7 +17,7 @@ element is the scan viewfinder's accent corner brackets.
 - **Entry points:** with no music and no paired computer, the root shows "No music
   yet" with a single "Pair with Computer" row. Once paired, the root Menu gains a
   sixth row, "Sync with <computer>", whose detail is the time since the last sync.
-- **Pairing:** Scan the code → Pairing with <computer>… → Paired (Sync Now / Later).
+- **Pairing:** Scan the QR code → Pairing with <computer>… → Paired (Sync Now / Later).
   Failures: "Can't reach <computer>" (Try Again / Scan a New Code / Cancel) and
   "Camera access needed" (Open Settings / Cancel).
 - **Syncing:** "Do not disconnect." with the Now Playing progress track,

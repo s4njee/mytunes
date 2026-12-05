@@ -222,7 +222,7 @@ void main() {
     expect(find.text('Pair with Computer'), findsOneWidget);
 
     await centre(tester);
-    expect(find.text('Scan the code'), findsOneWidget);
+    expect(find.text('Scan the QR code'), findsOneWidget);
     expect(find.text('PRESS MENU TO CANCEL'), findsOneWidget);
 
     // PASTE submits the complete QR payload.
@@ -353,11 +353,11 @@ void main() {
     final backend = _FakeBackend();
     await start(tester, backend, clipboard: 'one two three four five six');
     await centre(tester);
-    expect(find.text('Scan the code'), findsOneWidget);
+    expect(find.text('Scan the QR code'), findsOneWidget);
     expect(find.text('Enter code instead'), findsNothing);
     await centre(tester);
     expect(backend.pairCodes, isEmpty);
-    expect(find.text('Scan the code'), findsOneWidget);
+    expect(find.text('Scan the QR code'), findsOneWidget);
   });
 
   testWidgets('a failed pairing offers to retry or scan again', (tester) async {
@@ -380,7 +380,7 @@ void main() {
     await settle(tester);
     await turn(tester, 1);
     await centre(tester);
-    expect(find.text('Scan the code'), findsOneWidget);
+    expect(find.text('Scan the QR code'), findsOneWidget);
 
     await menu(tester);
     expect(find.text('Pair with Computer'), findsOneWidget);
@@ -439,7 +439,7 @@ void main() {
     await centre(tester);
     expect(find.text('Pair with Computer'), findsOneWidget);
     await centre(tester);
-    expect(find.text('Scan the code'), findsOneWidget);
+    expect(find.text('Scan the QR code'), findsOneWidget);
   });
 
   testWidgets('only a foreground paired phone reports presence', (

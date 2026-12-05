@@ -678,7 +678,7 @@ abstract final class SyncScreens {
           metadata: 'Step 1 of 2',
           body: _column([
             const PodMessage(
-              title: 'Scan the code',
+              title: 'Scan the QR code',
               body: 'On your computer, open MyTunes and choose Pair a Phone… in the sidebar.',
             ),
             Expanded(child: ScanViewfinder(preview: camera)),

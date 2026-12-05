@@ -67,7 +67,7 @@ final _mocks = <_Mock>[
     'Step 1 of 2',
     _column(const [
       PodMessage(
-        title: 'Scan the code',
+        title: 'Scan the QR code',
         body: 'On your computer, open MyTunes and choose Pair a Phone… in the sidebar.',
       ),
       Expanded(child: ScanViewfinder()),
@@ -75,7 +75,7 @@ final _mocks = <_Mock>[
     centre: 'SCANNING',
     hint: 'PRESS MENU TO CANCEL',
     menuOnly: true,
-    expect: 'Scan the code',
+    expect: 'Scan the QR code',
   ),
   _Mock(
     'e9s2-3-pairing',
