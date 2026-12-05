@@ -633,7 +633,7 @@ _Run checklist and evidence: [M4 physical Wi-Fi exit run](docs/measurements/m4-w
 - [ ] **E10.S2 Shuffle & repeat.** As a listener, I want shuffle and repeat settings so that I can listen my way.
   - AC1: Settings ▸ Shuffle: Off / Songs / Albums. Settings ▸ Repeat: Off / One / All. These map to E4.S4 modes 🧪.
   - AC2: The Now Playing header metadata shows a small mono indicator (`SHUF` / `RPT1` / `RPT`) when active 🎨 design-gate.
-  - _Progress 2026-12-05: Settings applies both modes to the audio engine and persists them with the queue. Existing installs keep their album-shuffle preference, and the old Equalizer toggle controls the same setting. The root Shuffle Songs action changes only the current queue. Tests cover engine calls, returning to Settings after a choice, pause/resume, and migration. The [Now Playing indicators](design/playback-modes/review.png) await approval (Q9). Simulator or physical comparison and hosted CI remain open._
+  - _Progress 2026-12-05: Settings applies both modes to the audio engine and persists them with the queue. Existing installs keep their album-shuffle preference, and the old Equalizer toggle controls the same setting. The root Shuffle Songs action changes only the current queue. Tests cover engine calls, returning to Settings after a choice, pause/resume, and migration. The owner approved the [Now Playing indicators](design/playback-modes/review.png) in both themes ([ADR-0045](docs/decisions/0045-now-playing-shuffle-repeat-indicators.md)). Simulator or physical comparison and hosted CI remain open._
 - [ ] **E10.S3 On-The-Go playlist.** As a listener, I want to build a playlist on the phone so that I can queue up music on the go.
   - AC1: On any track or album row, a **centre long-press (≥ 600 ms)** adds it to On-The-Go, with a visual flash on the row and a haptic.
   - AC2: Music ▸ Playlists ▸ On-The-Go lists it. It can be cleared ("Clear Playlist" row → confirm).
@@ -757,7 +757,7 @@ _Run checklist and evidence: [M4 physical Wi-Fi exit run](docs/measurements/m4-w
 | Q6 | ~~Where can we obtain the original 1a and 2a viewport PNGs?~~ | E0.S3 reference delivery and E5.S1 visual sign-off | The original runtime was available in the earlier checkout. The twenty viewport exports are committed in `design/handoff/screens/`. See [the comparison instructions](design/handoff/README.md#mobile-screenshot-comparisons). |
 | Q7 | Should the 1.5% limit use exact pixel matching or standard Pixelmatch handling for colour and anti-aliasing? | E5.S1 golden sign-off across browser and Flutter renderers | Owner to confirm the comparison method. The current automated comparison uses exact pixels. |
 | Q8 | Approve the M5 Music lists and alphabet jump in both themes? | E10.S1 design gate | [Review the Flutter screens](design/music-menu/review.png). The lists use existing Menu and Queue rows. The letter badge only appears while browsing quickly. |
-| Q9 | Approve the Shuffle and Repeat indicators in the Now Playing header? | E10.S2 design gate | [Review Settings and Now Playing in both themes](design/playback-modes/review.png). Inactive indicators are hidden. |
+| Q9 | ~~Approve the Shuffle and Repeat indicators in the Now Playing header?~~ | E10.S2 design gate | Owner approved both themes on 2026-12-05. See [ADR-0045](docs/decisions/0045-now-playing-shuffle-repeat-indicators.md). |
 
 ---
 
