@@ -77,6 +77,20 @@ to MyTunes Pod, the QR scanner opened again without a paste or manual-code
 option. The emulated camera did not complete a pair. This is an Android
 permission recovery check, not evidence for the physical run above.
 
+## Local visual checks
+
+The packaged WebKitGTK desktop app displayed the device and Music view in
+both themes with a simulated phone storage report. The over-capacity
+warning was readable and Sync was disabled. In dark mode, selecting one
+album cleared the warning and saved the selection through the real desktop
+backend. Sync stayed disabled while the simulated phone was offline.
+
+The Android release build’s first-launch screen was compared with the
+approved pairing design in both themes on an Android 16 emulator. In each
+theme, the library was empty and **Pair with Computer** was the only
+selectable library item. These checks do not cover a physical phone or a
+second desktop webview engine.
+
 ## Native loopback rehearsal
 
 This optional diagnostic imports the same 2,000 WAVs into a new desktop
