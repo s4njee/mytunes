@@ -55,6 +55,11 @@ stopped the temporary listener without enabling sync. The desktop’s Wi-Fi
 interface was on channel 161 (5805 MHz). The request was made from the same
 desktop, so this does not establish phone connectivity or transfer timing.
 
+A separate Linux network-namespace check presented an active point-to-point
+tunnel with a custom name and a LAN-style adapter. The server listened on
+the LAN address and included it in the pairing QR. It did neither for the
+tunnel. This checks adapter filtering, not physical Wi-Fi.
+
 | Evidence | Observed result |
 | --- | --- |
 | Hardware, OS and 5 GHz link | Not run |

@@ -391,11 +391,8 @@ async fn bind_addresses(
 
 fn lan_addresses() -> io::Result<Vec<Ipv4Addr>> {
     let mut addresses: Vec<Ipv4Addr> = if_addrs::get_if_addrs()?
-        .into_iter()
-        .filter_map(|interface| match interface.ip() {
-            IpAddr::V4(ip) if is_lan_ipv4(&interface.name, ip) => Some(ip),
-            _ => None,
-        })
+        .iter()
+        .filter_map(lan_ipv4)
         .collect();
     let rank = |ip: &Ipv4Addr| match ip.octets() {
         [192, 168, ..] => 0,
@@ -410,6 +407,23 @@ fn lan_addresses() -> io::Result<Vec<Ipv4Addr>> {
 
 /// At most this many addresses go in the QR code; the first one usually works.
 const MAX_PAIRING_HOSTS: usize = 4;
+
+fn lan_ipv4(interface: &if_addrs::Interface) -> Option<Ipv4Addr> {
+    // Tunnel names can be customized. Use the platform's point-to-point flag
+    // too, and keep unknown status since not every OS provides link state.
+    if interface.is_p2p()
+        || !matches!(
+            interface.oper_status,
+            if_addrs::IfOperStatus::Up | if_addrs::IfOperStatus::Unknown
+        )
+    {
+        return None;
+    }
+    match interface.ip() {
+        IpAddr::V4(ip) if is_lan_ipv4(&interface.name, ip) => Some(ip),
+        _ => None,
+    }
+}
 
 /// Private LANs on real interfaces, excluding container and VPN routes.
 fn is_lan_ipv4(name: &str, addr: Ipv4Addr) -> bool {
@@ -434,15 +448,43 @@ fn is_lan_ipv4(name: &str, addr: Ipv4Addr) -> bool {
         "wg",
         "vethernet",
     ];
-    addr.is_private()
-        && !PREFIXES
-            .iter()
-            .any(|prefix| name.to_ascii_lowercase().starts_with(prefix))
+    let name = name.to_ascii_lowercase();
+    addr.is_private() && !PREFIXES.iter().any(|prefix| name.starts_with(prefix))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lan_selection_uses_adapter_metadata_even_with_an_unremarkable_name() {
+        use if_addrs::{IfAddr, IfOperStatus, Ifv4Addr, Interface};
+
+        let ip = Ipv4Addr::new(192, 168, 1, 7);
+        let mut adapter = Interface {
+            name: "Office Link".into(),
+            addr: IfAddr::V4(Ifv4Addr {
+                ip,
+                netmask: Ipv4Addr::new(255, 255, 255, 0),
+                prefixlen: 24,
+                broadcast: None,
+            }),
+            index: None,
+            oper_status: IfOperStatus::Up,
+            is_p2p: false,
+            #[cfg(windows)]
+            adapter_name: "{TEST-ADAPTER}".into(),
+        };
+        assert_eq!(lan_ipv4(&adapter), Some(ip));
+
+        adapter.is_p2p = true;
+        assert_eq!(lan_ipv4(&adapter), None, "point-to-point tunnel");
+        adapter.is_p2p = false;
+        adapter.oper_status = IfOperStatus::LowerLayerDown;
+        assert_eq!(lan_ipv4(&adapter), None, "known inactive adapter");
+        adapter.oper_status = IfOperStatus::Unknown;
+        assert_eq!(lan_ipv4(&adapter), Some(ip), "missing status alone");
+    }
 
     #[test]
     fn virtual_interfaces_and_non_lan_addresses_are_skipped() {
