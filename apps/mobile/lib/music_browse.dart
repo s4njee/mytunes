@@ -20,12 +20,21 @@ class MusicBrowseRow {
 /// One level of the Music tree. Held on its own navigation entry so going
 /// back can reveal the same collection and the same selected row.
 class MusicBrowsePage {
-  const MusicBrowsePage.groups(this.title, this.rows) : tracks = null;
-  const MusicBrowsePage.songs(this.title, this.tracks) : rows = const [];
+  const MusicBrowsePage.groups(
+    this.title,
+    this.rows, {
+    this.alphabetical = false,
+  }) : tracks = null;
+  const MusicBrowsePage.songs(
+    this.title,
+    this.tracks, {
+    this.alphabetical = false,
+  }) : rows = const [];
 
   final String title;
   final List<MusicBrowseRow> rows;
   final List<DeviceTrack>? tracks;
+  final bool alphabetical;
   int get count => tracks?.length ?? rows.length;
 }
 
@@ -65,6 +74,7 @@ class MusicBrowser {
             count: group.trackCount,
           ),
       ],
+      alphabetical: true,
     );
   }
 
@@ -84,7 +94,7 @@ class MusicBrowser {
           () => songs(album.id.title, filter, album: album.id),
           count: album.trackCount,
         ),
-    ]);
+    ], alphabetical: true);
   }
 
   Future<MusicBrowsePage> songs(
@@ -94,6 +104,7 @@ class MusicBrowser {
   }) async => MusicBrowsePage.songs(
     title,
     await _library.browseSongs(filter: filter, album: album),
+    alphabetical: album == null,
   );
 
   Future<MusicBrowsePage> playlists({

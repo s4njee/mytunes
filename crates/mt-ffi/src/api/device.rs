@@ -117,6 +117,9 @@ pub struct BrowseFilter {
 const BROWSE_FILTER: &str = "(?1 IS NULL OR t.artist = ?1)
     AND (?2 IS NULL OR t.genre = ?2) AND (?3 IS NULL OR t.composer = ?3)";
 const SONG_ORDER: &str = "t.sort_key IS NULL, t.sort_key, t.title COLLATE mytunes_unicode_v1, t.id";
+const ALBUM_ORDER: &str =
+    "album COLLATE mytunes_unicode_v1, group_artist COLLATE mytunes_unicode_v1,
+    year, compilation, album, group_artist";
 const ALBUM_TRACK_ORDER: &str = "coalesce(nullif(t.disc_no, 0), 1), t.track_no IS NULL,
     t.track_no, t.title COLLATE mytunes_unicode_v1, t.id";
 
@@ -134,6 +137,18 @@ pub struct DeviceTrack {
     pub bitrate: Option<u32>,
     pub disc_number: Option<u32>,
     pub track_number: Option<u32>,
+}
+
+/// The paged Music lists that have a title-sorted alphabet index.
+pub enum AlphabetList {
+    Songs,
+    Albums,
+}
+
+/// The first row of a contiguous run of the same display initial.
+pub struct AlphabetAnchor {
+    pub index: u32,
+    pub letter: String,
 }
 
 /// Playlist metadata and hierarchy, in stored display order.
@@ -201,9 +216,10 @@ impl DeviceLibrary {
     pub fn albums(&self, page: LibraryPage) -> Result<Vec<DeviceAlbum>> {
         page.validate()?;
         self.rows(
-            "SELECT album, group_artist, year, compilation, track_count, artwork_id FROM albums
-             ORDER BY album COLLATE mytunes_unicode_v1, group_artist COLLATE mytunes_unicode_v1,
-                      year, compilation, album, group_artist LIMIT ?1 OFFSET ?2",
+            &format!(
+                "SELECT album, group_artist, year, compilation, track_count, artwork_id
+                      FROM albums ORDER BY {ALBUM_ORDER} LIMIT ?1 OFFSET ?2"
+            ),
             params![page.limit, page.offset],
             |row| {
                 Ok(DeviceAlbum {
@@ -330,6 +346,31 @@ impl DeviceLibrary {
             params![page.limit, page.offset],
             read_track,
         )
+    }
+
+    /// Scan initials in the exact page order, only when requested by a fast wheel scroll.
+    pub fn alphabet_anchors(&self, list: AlphabetList) -> Result<Vec<AlphabetAnchor>> {
+        let sql = match list {
+            AlphabetList::Songs => format!("SELECT t.title FROM tracks t ORDER BY {SONG_ORDER}"),
+            AlphabetList::Albums => format!("SELECT album FROM albums ORDER BY {ALBUM_ORDER}"),
+        };
+        let db = self.connection()?;
+        let mut query = db.prepare_cached(&sql)?;
+        let mut rows = query.query([])?;
+        let mut index = 0;
+        let mut anchors: Vec<AlphabetAnchor> = Vec::new();
+        while let Some(row) = rows.next()? {
+            let title: Option<String> = row.get(0)?;
+            let letter = alphabet_letter(title.as_deref());
+            if anchors
+                .last()
+                .is_none_or(|previous| previous.letter != letter)
+            {
+                anchors.push(AlphabetAnchor { index, letter });
+            }
+            index += 1;
+        }
+        Ok(anchors)
     }
 
     /// Read tracks in the requested order, retaining repeats and skipping removed IDs.
@@ -496,6 +537,14 @@ impl DeviceLibrary {
     }
 }
 
+fn alphabet_letter(title: Option<&str>) -> String {
+    title
+        .and_then(|title| title.trim_start().chars().next())
+        .filter(|initial| initial.is_alphabetic())
+        .map(|initial| initial.to_uppercase().collect())
+        .unwrap_or_else(|| "#".into())
+}
+
 fn read_track(row: &Row<'_>) -> rusqlite::Result<DeviceTrack> {
     Ok(DeviceTrack {
         id: row.get(0)?,
@@ -555,6 +604,20 @@ mod tests {
                     limit: MAX_PAGE + 1
                 })
                 .is_err()
+        );
+        assert!(
+            library
+                .alphabet_anchors(AlphabetList::Songs)?
+                .iter()
+                .map(|anchor| (anchor.index, anchor.letter.as_str()))
+                .eq([(0, "Z"), (1, "D"), (2, "É")])
+        );
+        assert!(
+            library
+                .alphabet_anchors(AlphabetList::Albums)?
+                .iter()
+                .map(|anchor| (anchor.index, anchor.letter.as_str()))
+                .eq([(0, "S")])
         );
         let compilation = library
             .albums(LibraryPage {

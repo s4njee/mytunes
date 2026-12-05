@@ -109,6 +109,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AlbumId dco_decode_album_id(dynamic raw);
 
   @protected
+  AlphabetAnchor dco_decode_alphabet_anchor(dynamic raw);
+
+  @protected
+  AlphabetList dco_decode_alphabet_list(dynamic raw);
+
+  @protected
   bool dco_decode_bool(dynamic raw);
 
   @protected
@@ -197,6 +203,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String> dco_decode_list_String(dynamic raw);
+
+  @protected
+  List<AlphabetAnchor> dco_decode_list_alphabet_anchor(dynamic raw);
 
   @protected
   List<BrowseGroup> dco_decode_list_browse_group(dynamic raw);
@@ -371,6 +380,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AlbumId sse_decode_album_id(SseDeserializer deserializer);
 
   @protected
+  AlphabetAnchor sse_decode_alphabet_anchor(SseDeserializer deserializer);
+
+  @protected
+  AlphabetList sse_decode_alphabet_list(SseDeserializer deserializer);
+
+  @protected
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
@@ -471,6 +486,11 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   List<String> sse_decode_list_String(SseDeserializer deserializer);
+
+  @protected
+  List<AlphabetAnchor> sse_decode_list_alphabet_anchor(
+    SseDeserializer deserializer,
+  );
 
   @protected
   List<BrowseGroup> sse_decode_list_browse_group(SseDeserializer deserializer);
@@ -669,6 +689,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_album_id(AlbumId self, SseSerializer serializer);
 
   @protected
+  void sse_encode_alphabet_anchor(
+    AlphabetAnchor self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_alphabet_list(AlphabetList self, SseSerializer serializer);
+
+  @protected
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
@@ -793,6 +822,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_list_alphabet_anchor(
+    List<AlphabetAnchor> self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_list_browse_group(

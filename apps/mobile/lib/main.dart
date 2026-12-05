@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
+import 'alphabet_wheel.dart';
 import 'albums_grid.dart';
 import 'click_wheel.dart';
 import 'dev_import.dart';
@@ -167,6 +168,13 @@ class _LibraryHomeState extends State<_LibraryHome>
   PodScreen? _playbackError;
   Object? _openingBrowse;
   Object? _browseError;
+  final _alphabetSpin = AlphabetSpin();
+  final _pagedAlphabet = <AlphabetList, Future<List<AlphabetAnchor>>>{};
+  MusicBrowsePage? _indexedPage;
+  List<AlphabetAnchor>? _pageAlphabet;
+  int _wheelMove = 0;
+  String? _alphabetLetter;
+  Timer? _alphabetHide;
   bool _restoring = false;
   PodScreen _screen = PodScreen.menu;
   ThemeMode _theme = ThemeMode.system;
@@ -327,6 +335,7 @@ class _LibraryHomeState extends State<_LibraryHome>
       _counts = library.then((library) => library.libraryCounts());
       _songs.clear();
       _albums.clear();
+      _pagedAlphabet.clear();
     });
   }
 
@@ -513,6 +522,7 @@ class _LibraryHomeState extends State<_LibraryHome>
         setState(() {
           _songs.clear();
           _albums.clear();
+          _pagedAlphabet.clear();
           _counts = library.libraryCounts();
           _notice = notice;
         });
@@ -885,6 +895,90 @@ class _LibraryHomeState extends State<_LibraryHome>
         _ => 0,
       };
 
+  void _hideAlphabet() {
+    _alphabetHide?.cancel();
+    if (_alphabetLetter != null) setState(() => _alphabetLetter = null);
+  }
+
+  void _resetAlphabet() {
+    _wheelMove++;
+    _alphabetSpin.reset();
+    _hideAlphabet();
+    _indexedPage = null;
+    _pageAlphabet = null;
+  }
+
+  Future<void> _wheelStep(
+    PodNavigationState navigation,
+    int count,
+    int direction,
+  ) async {
+    if (navigation.transitioning) return;
+    final movement = ++_wheelMove;
+    final entry = navigation.entryKey;
+    final start = navigation.selection;
+    void advanceOne() {
+      _hideAlphabet();
+      navigation.select((start + direction).clamp(0, count - 1));
+    }
+
+    final list = switch (navigation.screen) {
+      PodScreen.songs => AlphabetList.songs,
+      PodScreen.albums => AlphabetList.albums,
+      _ => null,
+    };
+    final page = navigation.payload as MusicBrowsePage?;
+    if (count < 12 ||
+        (list == null && page?.alphabetical != true) ||
+        !_alphabetSpin.step(direction)) {
+      advanceOne();
+      return;
+    }
+
+    bool stillCurrent() =>
+        mounted &&
+        navigation.mounted &&
+        movement == _wheelMove &&
+        entry == navigation.entryKey;
+    try {
+      final List<AlphabetAnchor> anchors;
+      if (list != null) {
+        final library = widget.library!;
+        anchors = await _pagedAlphabet.putIfAbsent(
+          list,
+          () => library.then((library) => library.alphabetAnchors(list: list)),
+        );
+      } else {
+        final current = page!;
+        if (_indexedPage != current) {
+          _indexedPage = current;
+          _pageAlphabet = alphabetAnchors(
+            current.tracks?.map((track) => track.title) ??
+                current.rows.map((row) => row.label),
+          );
+        }
+        anchors = _pageAlphabet!;
+      }
+      if (!stillCurrent()) return;
+      if (anchors.length < 2) {
+        advanceOne();
+        return;
+      }
+      final anchor = alphabetJump(anchors, start, direction);
+      if ((anchor.index - start) * direction > 0) {
+        navigation.select(anchor.index.clamp(0, count - 1));
+      }
+      if (_alphabetLetter != anchor.letter) {
+        setState(() => _alphabetLetter = anchor.letter);
+      }
+      _alphabetHide?.cancel();
+      _alphabetHide = Timer(AlphabetSpin.window, _hideAlphabet);
+    } catch (_) {
+      _pagedAlphabet.remove(list);
+      if (stillCurrent()) advanceOne();
+    }
+  }
+
   Widget _display(
     BuildContext context,
     PodScreen screen,
@@ -896,7 +990,10 @@ class _LibraryHomeState extends State<_LibraryHome>
     final navigation = context.findAncestorStateOfType<PodNavigationState>()!;
     final entry = PodNavigationState.entryKeyOf(context);
     void select(int index) {
-      if (navigation.entryKey == entry) navigation.select(index);
+      if (navigation.entryKey == entry) {
+        _resetAlphabet();
+        navigation.select(index);
+      }
     }
 
     void activate(int index) {
@@ -1114,6 +1211,8 @@ class _LibraryHomeState extends State<_LibraryHome>
     widget.mediaSession?.onCommand = null;
     _saveTimer?.cancel();
     _syncDoneTimer?.cancel();
+    _alphabetHide?.cancel();
+    _alphabetSpin.reset();
     _sync?.dispose();
     unawaited(_playerEvents?.cancel());
     _scrub.dispose();
@@ -1151,6 +1250,7 @@ class _LibraryHomeState extends State<_LibraryHome>
           initialScreen: _screen,
           initialSelection: _screen == PodScreen.queue ? _queueIndex ?? 0 : 0,
           onScreenChanged: (screen) {
+            _resetAlphabet();
             // These screens need transient route data or an active sync.
             _screen =
                 screen == PodScreen.pair ||
@@ -1160,8 +1260,14 @@ class _LibraryHomeState extends State<_LibraryHome>
                 : screen;
             _scheduleSave();
           },
-          display: (context, screen, selection) =>
+          display: (context, screen, selection) => Stack(
+            fit: StackFit.expand,
+            children: [
               _display(context, screen, selection, counts, metadata),
+              if (_alphabetLetter case final letter?)
+                AlphabetOverlay(letter: letter),
+            ],
+          ),
           deck: (context, navigation) {
             if (_syncSpec(navigation.screen) case final spec?) {
               final choices = spec.choices.length;
@@ -1184,6 +1290,11 @@ class _LibraryHomeState extends State<_LibraryHome>
             return ClickWheel(
               screen: navigation.screen,
               playing: _playing,
+              centreLabel:
+                  navigation.screen == PodScreen.browse &&
+                      (navigation.payload as MusicBrowsePage?)?.tracks == null
+                  ? 'SELECT'
+                  : null,
               eqBand: equalizer && navigation.selection < bands.length
                   ? bands[navigation.selection]
                   : null,
@@ -1199,9 +1310,8 @@ class _LibraryHomeState extends State<_LibraryHome>
                   ? _scrubStep
                   : count == 0
                   ? null
-                  : (direction) => navigation.select(
-                      (navigation.selection + direction).clamp(0, count - 1),
-                    ),
+                  : (direction) =>
+                        unawaited(_wheelStep(navigation, count, direction)),
             );
           },
         );

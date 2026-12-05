@@ -629,7 +629,7 @@ _Run checklist and evidence: [M4 physical Wi-Fi exit run](docs/measurements/m4-w
   - AC2: MENU pops one level and restores the parent's selection (ADR per E5.S4 AC2).
   - AC3: Long lists show an **alphabet jump overlay** when the wheel is spun fast (> 6 steps within 250 ms): a large letter centred on the display. The selection jumps by first-letter groups until the spin slows. 🎨 design-gate.
   - AC4: "Shuffle Songs" shuffles the whole library and goes to Now Playing.
-  - _Progress 2026-12-05: The Music tree browses the phone's real library, including synced playlist folders and scoped genre → artist → release drilldowns. MENU restores the parent selection (ADR-0044). Shuffle Songs queues the whole library in shuffled song order without changing the saved shuffle preference. Native scope tests and mobile wheel tests pass. The generic-list design review, alphabet jump and its design review are still open._
+  - _Progress 2026-12-05: The Music tree browses the phone's real library, including synced playlist folders and scoped genre → artist → release drilldowns. MENU restores the parent selection (ADR-0044). Shuffle Songs queues the whole library in shuffled song order without changing the saved shuffle preference. Alphabetical browse lists jump by initial after the seventh detent in 250 ms. Queue order, playlist order and album track order stay unchanged. Native scope and alphabet-index tests, mobile wheel tests, and both-theme Flutter renders pass. The [generic list and jump designs](design/music-menu/review.png) await approval (Q8). Simulator or physical comparison and hosted CI remain open._
 - [ ] **E10.S2 Shuffle & repeat.** As a listener, I want shuffle and repeat settings so that I can listen my way.
   - AC1: Settings ▸ Shuffle: Off / Songs / Albums. Settings ▸ Repeat: Off / One / All. These map to E4.S4 modes 🧪.
   - AC2: The Now Playing header metadata shows a small mono indicator (`SHUF` / `RPT1` / `RPT`) when active 🎨 design-gate.
@@ -755,6 +755,7 @@ _Run checklist and evidence: [M4 physical Wi-Fi exit run](docs/measurements/m4-w
 | Q5 | ~~Project licence?~~ **Decided: `MIT OR Apache-2.0`** (owner, 2026-11-18). | — | Record in ADR-0006. Dependencies must be permissive or weak-copyleft (MPL-2.0 is fine, e.g. symphonia). Strong copyleft (GPL, AGPL) is not allowed. |
 | Q6 | ~~Where can we obtain the original 1a and 2a viewport PNGs?~~ | E0.S3 reference delivery and E5.S1 visual sign-off | The original runtime was available in the earlier checkout. The twenty viewport exports are committed in `design/handoff/screens/`. See [the comparison instructions](design/handoff/README.md#mobile-screenshot-comparisons). |
 | Q7 | Should the 1.5% limit use exact pixel matching or standard Pixelmatch handling for colour and anti-aliasing? | E5.S1 golden sign-off across browser and Flutter renderers | Owner to confirm the comparison method. The current automated comparison uses exact pixels. |
+| Q8 | Approve the M5 Music lists and alphabet jump in both themes? | E10.S1 design gate | [Review the Flutter screens](design/music-menu/review.png). The lists use existing Menu and Queue rows. The letter badge only appears while browsing quickly. |
 
 ---
 

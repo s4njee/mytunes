@@ -10,7 +10,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'playback.dart';
 
-// These functions are ignored because they are not marked as `pub`: `connection`, `open_library`, `read_track`, `rows`, `validate`
+// These functions are ignored because they are not marked as `pub`: `alphabet_letter`, `connection`, `open_library`, `read_track`, `rows`, `validate`
 
 /// Open or migrate a device database and use its recorded media directory.
 Future<DeviceLibrary> openDeviceDb({required String path}) =>
@@ -32,6 +32,9 @@ abstract class DeviceLibrary implements RustOpaqueInterface {
 
   /// Return album groups ordered by title, then artist and release.
   Future<List<DeviceAlbum>> albums({required LibraryPage page});
+
+  /// Scan initials in the exact page order, only when requested by a fast wheel scroll.
+  Future<List<AlphabetAnchor>> alphabetAnchors({required AlphabetList list});
 
   /// Return each credited artist once, with their track count.
   Future<List<DeviceArtist>> artists();
@@ -169,6 +172,28 @@ class AlbumId {
           year == other.year &&
           compilation == other.compilation;
 }
+
+/// The first row of a contiguous run of the same display initial.
+class AlphabetAnchor {
+  final int index;
+  final String letter;
+
+  const AlphabetAnchor({required this.index, required this.letter});
+
+  @override
+  int get hashCode => index.hashCode ^ letter.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AlphabetAnchor &&
+          runtimeType == other.runtimeType &&
+          index == other.index &&
+          letter == other.letter;
+}
+
+/// The paged Music lists that have a title-sorted alphabet index.
+enum AlphabetList { songs, albums }
 
 /// A metadata field that the phone can group its local tracks by.
 enum BrowseFacet { artist, genre, composer }

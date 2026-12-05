@@ -1,9 +1,13 @@
 import 'dart:async';
-import 'dart:ui' show SemanticsAction, SemanticsRole;
+import 'dart:io';
+import 'dart:ui' show ImageByteFormat, SemanticsAction, SemanticsRole;
 
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
+import 'package:flutter/services.dart' show FontLoader, rootBundle;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart' show ThemeMode;
+import 'package:mytunes_pod/alphabet_wheel.dart';
 import 'package:mytunes_pod/albums_grid.dart';
 import 'package:mytunes_pod/click_wheel.dart';
 import 'package:mytunes_pod/main.dart';
@@ -16,6 +20,116 @@ import 'package:mytunes_pod/theme/mt_theme.dart';
 import 'package:mytunes_pod/theme/tokens.g.dart';
 
 void main() {
+  test('alphabet anchors keep the display order and Unicode initials', () {
+    final groups = alphabetAnchors([
+      '12',
+      null,
+      'Acid',
+      'Ambient',
+      ' Écho',
+      '秋',
+    ]);
+    expect(groups.map((anchor) => (anchor.index, anchor.letter)), [
+      (0, '#'),
+      (2, 'A'),
+      (4, 'É'),
+      (5, '秋'),
+    ]);
+    expect(alphabetJump(groups, 3, 1).index, 4);
+    expect(alphabetJump(groups, 4, -1).index, 2);
+  });
+
+  final mockDirectory = Platform.environment['MYTUNES_RENDER_MUSIC_MOCKS'];
+  testWidgets('captures the Music tree and jump overlay in both themes', (
+    tester,
+  ) async {
+    _portrait(tester);
+    tester.view.viewPadding = const FakeViewPadding(top: 59, bottom: 34);
+    addTearDown(tester.platformDispatcher.clearPlatformBrightnessTestValue);
+    await tester.runAsync(() async {
+      await Future.wait([
+        (FontLoader(MtFonts.sans)
+              ..addFont(rootBundle.load('assets/fonts/IBMPlexSans-Regular.ttf'))
+              ..addFont(rootBundle.load('assets/fonts/IBMPlexSans-Medium.ttf'))
+              ..addFont(
+                rootBundle.load('assets/fonts/IBMPlexSans-SemiBold.ttf'),
+              ))
+            .load(),
+        (FontLoader(MtFonts.mono)
+              ..addFont(
+                rootBundle.load('assets/fonts/JetBrainsMono-Regular.ttf'),
+              )
+              ..addFont(
+                rootBundle.load('assets/fonts/JetBrainsMono-Medium.ttf'),
+              ))
+            .load(),
+      ]);
+    });
+    const boundary = ValueKey('Music design viewport');
+    Future<void> capture(String name) async {
+      final render = tester.renderObject<RenderRepaintBoundary>(
+        find.byKey(boundary),
+      );
+      final image = render.toImageSync();
+      try {
+        await tester.runAsync(() async {
+          final data = (await image.toByteData(format: ImageByteFormat.png))!;
+          await Directory(mockDirectory!).create(recursive: true);
+          await File('$mockDirectory/$name.png').writeAsBytes(
+            data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+          );
+        });
+      } finally {
+        image.dispose();
+      }
+    }
+
+    for (final brightness in Brightness.values) {
+      await tester.pumpWidget(const SizedBox.shrink());
+      tester.platformDispatcher.platformBrightnessTestValue = brightness;
+      final library = _LibraryStub(songCount: 40, albumCount: 2)
+        ..albumTitles = ['Blue Train', 'Crescent']
+        ..songTitles = [
+          for (var i = 0; i < 10; i++) 'Autumn Leaves $i',
+          for (var i = 0; i < 10; i++) 'Blue Train $i',
+          for (var i = 0; i < 20; i++) 'Crescent $i',
+        ]
+        ..sections = const [
+          AlphabetAnchor(index: 0, letter: 'A'),
+          AlphabetAnchor(index: 10, letter: 'B'),
+          AlphabetAnchor(index: 20, letter: 'C'),
+        ];
+      await tester.pumpWidget(
+        RepaintBoundary(
+          key: boundary,
+          child: MyTunesPod(library: Future.value(library)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await _select(tester, 0); // Music.
+      await capture('${brightness.name}-music');
+      await _select(tester, 1); // Artists.
+      await _select(tester, 0); // Test Artist.
+      _navigation(tester).select(1);
+      await tester.pumpAndSettle();
+      await capture('${brightness.name}-releases');
+      await _select(tester, 1); // Blue Train.
+      await capture('${brightness.name}-tracks');
+      await _back(tester);
+      await _back(tester);
+      await _back(tester);
+      await _select(tester, 3); // Songs.
+      for (var i = 0; i < 7; i++) {
+        _wheel(tester).onStep!(1);
+        await tester.pump(const Duration(milliseconds: 30));
+      }
+      await tester.pump();
+      expect(find.text('B'), findsOneWidget);
+      await capture('${brightness.name}-alphabet');
+    }
+    await tester.pumpWidget(const SizedBox.shrink());
+  }, skip: mockDirectory == null || mockDirectory.isEmpty);
+
   _libraryTest('Library uses live counts and the two selection styles', (
     tester,
   ) async {
@@ -108,9 +222,8 @@ void main() {
     expect(find.text('Song 1'), findsOneWidget);
     expect(library.pages.map((page) => page.offset), [0]);
 
-    for (var index = 0; index < 75; index++) {
-      _wheel(tester).onStep!(1);
-    }
+    _navigation(tester).select(74);
+    _wheel(tester).onStep!(1);
     await tester.pumpAndSettle();
     expect(find.text('Song 76').hitTestable(), findsOneWidget);
     expect(library.pages.map((page) => page.offset), [0, 64]);
@@ -206,9 +319,9 @@ void main() {
     expect(second.dx - first.dx, 172 + MtSpace.gridGap);
     expect(second.dy, first.dy);
 
-    for (var index = 0; index < 501; index++) {
-      _wheel(tester).onStep!(1);
-    }
+    _navigation(tester).select(498);
+    _wheel(tester).onStep!(1);
+    _wheel(tester).onStep!(1);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 120));
     await tester.pumpAndSettle();
@@ -216,6 +329,44 @@ void main() {
     expect(find.text('Album 500').hitTestable(), findsOneWidget);
     expect(library.albumPages.last.offset, 448);
     expect(library.albumPages.length, lessThan(8));
+  });
+
+  _libraryTest('fast wheel jumps by letter starting at the seventh detent', (
+    tester,
+  ) async {
+    _portrait(tester);
+    final library = _LibraryStub(songCount: 40)
+      ..sections = const [
+        AlphabetAnchor(index: 0, letter: 'A'),
+        AlphabetAnchor(index: 10, letter: 'B'),
+        AlphabetAnchor(index: 20, letter: 'C'),
+      ];
+    await tester.pumpWidget(MyTunesPod(library: Future.value(library)));
+    await tester.pumpAndSettle();
+    await _enterMusic(tester, 3);
+
+    for (var i = 0; i < 6; i++) {
+      _wheel(tester).onStep!(1);
+      await tester.pump(const Duration(milliseconds: 30));
+    }
+    expect(_navigation(tester).selection, 6);
+    expect(library.alphabetReads, 0);
+    expect(find.byType(AlphabetOverlay), findsNothing);
+    _wheel(tester).onStep!(1);
+    await tester.pump(const Duration(milliseconds: 30));
+    expect(_navigation(tester).selection, 10);
+    expect(find.text('B'), findsOneWidget);
+    _wheel(tester).onStep!(1);
+    await tester.pump();
+    expect(_navigation(tester).selection, 20);
+    expect(find.text('C'), findsOneWidget);
+    expect(library.alphabetReads, 1);
+
+    await tester.pump(AlphabetSpin.window);
+    expect(find.byType(AlphabetOverlay), findsNothing);
+    _wheel(tester).onStep!(-1);
+    await tester.pump();
+    expect(_navigation(tester).selection, 19);
   });
 
   _libraryTest('SELECT plays an album starting with its first ordered track', (
@@ -565,6 +716,10 @@ class _LibraryStub implements DeviceLibrary {
   BrowseFilter? albumFilter;
   BrowseFilter? trackFilter;
   AlbumId? trackAlbum;
+  List<AlphabetAnchor> sections = const [];
+  int alphabetReads = 0;
+  List<String>? albumTitles;
+  List<String>? songTitles;
   List<String> loaded = [];
   bool played = false;
 
@@ -587,7 +742,7 @@ class _LibraryStub implements DeviceLibrary {
       )
         DeviceAlbum(
           id: AlbumId(
-            title: 'Album ${index + 1}',
+            title: albumTitles?[index] ?? 'Album ${index + 1}',
             artist: 'Test Artist',
             compilation: false,
           ),
@@ -612,6 +767,14 @@ class _LibraryStub implements DeviceLibrary {
   }
 
   @override
+  Future<List<AlphabetAnchor>> alphabetAnchors({
+    required AlphabetList list,
+  }) async {
+    alphabetReads++;
+    return sections;
+  }
+
+  @override
   Future<List<DeviceAlbum>> browseAlbums({required BrowseFilter filter}) {
     albumFilter = filter;
     return albums(page: const LibraryPage(offset: 0, limit: 2));
@@ -621,10 +784,17 @@ class _LibraryStub implements DeviceLibrary {
   Future<List<DeviceTrack>> browseSongs({
     required BrowseFilter filter,
     AlbumId? album,
-  }) {
+  }) async {
     trackFilter = filter;
     trackAlbum = album;
-    return songs(page: LibraryPage(offset: 0, limit: songCount));
+    final tracks = await songs(page: LibraryPage(offset: 0, limit: songCount));
+    if (songTitles != null && album != null) {
+      return tracks
+          .where((track) => track.title!.startsWith(album.title))
+          .take(2)
+          .toList();
+    }
+    return tracks;
   }
 
   @override
@@ -682,7 +852,7 @@ class _LibraryStub implements DeviceLibrary {
       )
         DeviceTrack(
           id: '$index',
-          title: 'Song ${index + 1}',
+          title: songTitles?[index] ?? 'Song ${index + 1}',
           artist: 'Test Artist',
           durationMs: 65000,
         ),

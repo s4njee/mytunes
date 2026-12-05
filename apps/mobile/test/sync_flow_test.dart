@@ -275,6 +275,7 @@ void main() {
     expect(find.text('No music yet'), findsNothing);
 
     // The wheel still moves through the Menu afterwards.
+    await tester.pumpAndSettle();
     String selected() => tester
         .widgetList<PodMenuRow>(find.byType(PodMenuRow))
         .singleWhere((row) => row.selected)
