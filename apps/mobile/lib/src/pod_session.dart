@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:material_ui/material_ui.dart' show ThemeMode;
 
 import '../pod_navigation.dart';
+import 'device_settings.dart';
 import 'equalizer_settings.dart';
 import 'playback_modes.dart';
 import 'rust/api/playback.dart';
@@ -23,6 +24,7 @@ class PodSession {
     this.paletteIndex = 0,
     this.equalizer = const EqualizerSettings(),
     this.playbackModes = const PlaybackModes(),
+    this.clicker = WheelClicker.both,
   });
 
   static const storageKey = 'pod_session';
@@ -40,6 +42,7 @@ class PodSession {
   final int paletteIndex;
   final EqualizerSettings equalizer;
   final PlaybackModes playbackModes;
+  final WheelClicker clicker;
 
   static PodSession? decode(String? json) {
     if (json == null) return null;
@@ -70,6 +73,8 @@ class PodSession {
         data['playbackModes'],
         legacyShuffle: equalizer.shuffleMode,
       ),
+      clicker:
+          WheelClicker.values.asNameMap()[data['clicker']] ?? WheelClicker.both,
     );
   }
 
@@ -109,5 +114,6 @@ class PodSession {
       'shuffleAlbums': playbackModes.shuffle == PlaybackShuffle.albums,
     },
     'playbackModes': playbackModes.toJson(),
+    'clicker': clicker.name,
   });
 }

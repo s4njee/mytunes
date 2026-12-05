@@ -1,0 +1,165 @@
+import 'dart:io';
+
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:integration_test/integration_test.dart';
+import 'package:material_ui/material_ui.dart' show ThemeMode;
+import 'package:mytunes_pod/click_wheel.dart';
+import 'package:mytunes_pod/main.dart';
+import 'package:mytunes_pod/pod_navigation.dart';
+import 'package:mytunes_pod/src/device_settings.dart';
+import 'package:mytunes_pod/src/equalizer_settings.dart';
+import 'package:mytunes_pod/src/pod_session.dart';
+import 'package:mytunes_pod/src/rust/api/device.dart';
+import 'package:mytunes_pod/src/rust/api/playback.dart';
+import 'package:mytunes_pod/src/rust/frb_generated.dart';
+import 'package:mytunes_pod/theme/mt_theme.dart';
+
+import 'support/wave.dart';
+
+void main() {
+  final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
+  setUpAll(() async => RustLib.init());
+
+  testWidgets('Settings and On-The-Go use the installed native library', (
+    tester,
+  ) async {
+    final directory = await Directory.systemTemp.createTemp('mytunes-settings');
+    final db = await openDeviceDb(path: '${directory.path}/device.sqlite');
+    const screenshots = bool.fromEnvironment('MYTUNES_E10_SCREENSHOTS');
+    try {
+      final file = await File('${directory.path}/Pod Fixture.wav').writeAsBytes(
+        silentWave(
+          seconds: 20,
+          info: {'IART': 'Ada Example', 'IPRD': 'Blue Hour'},
+        ),
+      );
+      final imported = await db.importDevFiles(paths: [file.path]);
+      expect(imported.imported, 1);
+      if (screenshots && Platform.isAndroid) {
+        await binding.convertFlutterSurfaceToImage();
+      }
+
+      final wheelFinder = find.byType(ClickWheel);
+      ClickWheel wheel() => tester.widget(wheelFinder);
+      PodNavigationState navigation() =>
+          tester.state(find.byType(PodNavigation));
+
+      Future<void> settlePanel() async {
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 250));
+        await tester.pump();
+      }
+
+      Future<void> show(String label) async {
+        final finder = find.text(label);
+        for (var i = 0; i < 100 && finder.evaluate().isEmpty; i++) {
+          await tester.pump(const Duration(milliseconds: 40));
+        }
+        expect(
+          finder,
+          findsOneWidget,
+          reason: 'Screen: ${navigation().screen}',
+        );
+        await settlePanel();
+      }
+
+      Future<void> select(int index) async {
+        navigation().select(index);
+        await tester.pump();
+        wheel().onCentre!();
+        await settlePanel();
+      }
+
+      Future<void> back() async {
+        wheel().onMenu!();
+        await settlePanel();
+      }
+
+      Future<void> choose(DeviceSetting setting, int index) async {
+        await select(setting.index);
+        await select(index);
+      }
+
+      await tester.pumpWidget(MyTunesPod(library: Future.value(db)));
+      await show('Music');
+      await select(4); // Root Settings before playback.
+      await choose(DeviceSetting.theme, ThemeMode.dark.index);
+      await choose(DeviceSetting.repeat, PlaybackRepeat.all.index);
+      await choose(DeviceSetting.soundCheck, 1);
+      await choose(DeviceSetting.eqPreset, EqPreset.acoustic.index);
+      await choose(DeviceSetting.gapless, 0);
+      await choose(
+        DeviceSetting.volumeLimit,
+        EqualizerSettings.volumeCaps.indexOf(35),
+      );
+      await choose(DeviceSetting.clicker, WheelClicker.off.index);
+      expect(wheel().haptics, isFalse);
+      expect(wheel().onClickSound, isNull);
+      expect(MtTheme.of(tester.element(find.text('SETTINGS'))), MtTheme.dark);
+      if (screenshots) await binding.takeScreenshot('dark-settings');
+      await choose(DeviceSetting.theme, ThemeMode.light.index);
+      expect(MtTheme.of(tester.element(find.text('SETTINGS'))), MtTheme.light);
+      if (screenshots) await binding.takeScreenshot('light-settings');
+
+      await select(DeviceSetting.about.index);
+      final version = await const MethodChannel('mytunes/platform')
+          .invokeMethod<String>('appVersion');
+      expect(version, isNotEmpty);
+      await show(version!);
+      await back();
+      await back();
+      await select(0); // Music.
+      await select(3); // Songs.
+      await show('Pod Fixture');
+      final centre = find.descendant(
+        of: wheelFinder,
+        matching: find.text('PLAY'),
+      );
+      final press = await tester.startGesture(tester.getCenter(centre));
+      await tester.pump(const Duration(milliseconds: 650));
+      await press.up();
+      for (var i = 0; i < 25 && (await db.onTheGoTracks()).isEmpty; i++) {
+        await tester.pump(const Duration(milliseconds: 40));
+      }
+      expect((await db.onTheGoTracks()).single.title, 'Pod Fixture');
+      expect(navigation().screen, PodScreen.songs);
+      await back();
+      await select(0); // Playlists.
+      await show('On-The-Go');
+      await select(0);
+      await show('Clear Playlist');
+      if (screenshots) await binding.takeScreenshot('light-on-the-go');
+      await select(0); // Play the draft's first song using the real engine.
+      await show('SHUF · RPT');
+      if (screenshots) await binding.takeScreenshot('light-playback-modes');
+      await db.pause();
+      await back();
+      await select(1); // Clear Playlist.
+      await show('Clear the playlist?');
+      await select(1); // Confirm.
+      await show('On-The-Go is empty');
+      expect(await db.onTheGoTracks(), isEmpty);
+      expect((await db.libraryCounts()).songs, 1);
+
+      await tester.pump(const Duration(milliseconds: 1100));
+      final persisted = PodSession.decode(
+        await db.settingsGet(key: PodSession.storageKey),
+      )!;
+      expect(persisted.theme, ThemeMode.light);
+      expect(persisted.clicker, WheelClicker.off);
+      expect(persisted.playbackModes.repeat, PlaybackRepeat.all);
+      expect(persisted.equalizer.soundCheck, isTrue);
+      expect(persisted.equalizer.preset, EqPreset.acoustic);
+      expect(persisted.equalizer.volumeCapPercent, 35);
+      expect(persisted.equalizer.gapless, isFalse);
+      await db.pause();
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpAndSettle();
+      await db.close();
+      await directory.delete(recursive: true);
+    }
+  });
+}

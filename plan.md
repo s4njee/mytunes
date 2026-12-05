@@ -642,6 +642,7 @@ _Run checklist and evidence: [M4 physical Wi-Fi exit run](docs/measurements/m4-w
 - [ ] **E10.S4 Settings.** As a user, I want device settings so that I can tailor the player.
   - AC1: Settings rows (status-row style): Theme (System / Dark / Light), Shuffle, Repeat, Sound Check (On/Off), EQ preset (list), Volume limit, Clicker (Sound / Haptic / Both / Off), Gapless, About (version, library counts, desktop name, last sync, licence and source link), Unpair.
   - AC2: All persist and apply immediately 🧪.
+  - _Progress 2026-12-05: All Settings rows are wired. Theme and clicker update the wheel immediately. Shuffle, repeat, Sound Check, EQ, volume cap and gapless apply to the player and restore with its session. Named EQ presets preserve the custom curve. About reads the installed app version and sync information. Confirmed Unpair forgets the desktop on this phone, keeps its music, and requires a new QR scan to reconnect. Flutter tests cover live application, restart, unpair confirmation and protected-pin cleanup. Installed-build verification and hosted CI remain open._
 - [ ] **E10.S5 Ratings on device.** As a listener, I want to rate the playing song so that my ratings sync back.
   - AC1: On Now Playing, a centre press cycles a display mode: (progress) → (rating). In rating mode a wheel step sets 0–5 stars and the next centre press returns 🎨 design-gate.
   - AC2: Rating changes produce events that sync back (E9.S5).

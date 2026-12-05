@@ -25,6 +25,8 @@ class ClickWheel extends StatefulWidget {
     this.onPlayPause,
     this.onCentre,
     this.onCentreHold,
+    this.haptics = true,
+    this.onClickSound,
     this.centreLabel,
     this.hint,
   });
@@ -42,6 +44,8 @@ class ClickWheel extends StatefulWidget {
   final VoidCallback? onPlayPause;
   final VoidCallback? onCentre;
   final VoidCallback? onCentreHold;
+  final bool haptics;
+  final VoidCallback? onClickSound;
 
   /// Replaces the screen's centre label (for flows outside the library, such
   /// as pairing and syncing).
@@ -104,7 +108,8 @@ class _ClickWheelState extends State<ClickWheel> {
     if (motion.delta != 0) setState(() => _rotation += motion.delta);
     final direction = motion.steps.sign;
     for (var step = 0; step < motion.steps.abs(); step++) {
-      unawaited(HapticFeedback.selectionClick());
+      if (widget.haptics) unawaited(HapticFeedback.selectionClick());
+      widget.onClickSound?.call();
       widget.onStep?.call(direction);
     }
   }
@@ -175,7 +180,7 @@ class _ClickWheelState extends State<ClickWheel> {
   void _press(_Button button) {
     final action = _action(button);
     if (action == null) return;
-    unawaited(HapticFeedback.lightImpact());
+    if (widget.haptics) unawaited(HapticFeedback.lightImpact());
     action();
   }
 
@@ -186,8 +191,9 @@ class _ClickWheelState extends State<ClickWheel> {
     PodScreen.music ||
     PodScreen.clearOnTheGo ||
     PodScreen.settings ||
-    PodScreen.shuffleSetting ||
-    PodScreen.repeatSetting => 'SELECT',
+    PodScreen.settingChoice ||
+    PodScreen.about ||
+    PodScreen.unpairConfirm => 'SELECT',
     PodScreen.nowPlaying => widget.playing ? 'PAUSE' : 'PLAY',
     PodScreen.equalizer =>
       widget.eqBand == null ? 'TOGGLE' : 'BAND ${widget.eqBand}',

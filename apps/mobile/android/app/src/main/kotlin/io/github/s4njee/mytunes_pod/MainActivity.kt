@@ -39,6 +39,21 @@ class MainActivity : AudioServiceActivity() {
                         )
                         result.success(null)
                     }
+                    "appVersion" -> {
+                        @Suppress("DEPRECATION")
+                        val version = packageManager.getPackageInfo(packageName, 0).versionName
+                        result.success(version)
+                    }
+                    "openProjectSource" -> {
+                        try {
+                            startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/s4njee/mytunes")),
+                            )
+                            result.success(true)
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            result.success(false)
+                        }
+                    }
                     // How this phone appears in the computer's Devices list.
                     "deviceInfo" -> result.success(
                         mapOf(

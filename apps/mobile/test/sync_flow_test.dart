@@ -51,6 +51,7 @@ class _FakeBackend implements SyncBackend {
   final runs = <StreamController<SyncUpdate>>[];
   final cancels = <_Cancel>[];
   var settingsOpened = 0;
+  final unpaired = <PairedComputer>[];
 
   StreamController<SyncUpdate> get run => runs.last;
 
@@ -59,6 +60,12 @@ class _FakeBackend implements SyncBackend {
 
   @override
   Future<DateTime?> loadLastSync() async => null;
+
+  @override
+  Future<void> unpair(PairedComputer computer) async {
+    unpaired.add(computer);
+    saved = null;
+  }
 
   @override
   PairingCodeInfo? parse(String text) => text.startsWith('mytunes-pair:')
@@ -211,6 +218,28 @@ void main() {
     await tester.pumpWidget(MyTunesPod(syncBackend: backend));
     await settle(tester);
   }
+
+  testWidgets('Unpair confirms before returning the phone to QR pairing', (
+    tester,
+  ) async {
+    final backend = _FakeBackend(saved: _freya);
+    await start(tester, backend);
+    await turn(tester, 4); // Root Settings before any song has played.
+    await centre(tester);
+    await turn(tester, 9); // Unpair.
+    await centre(tester);
+    expect(find.text('Unpair from freya?'), findsOneWidget);
+    await centre(tester); // Default is Keep Pairing.
+    expect(backend.unpaired, isEmpty);
+    await centre(tester);
+    await turn(tester, 1);
+    await centre(tester);
+    expect(backend.unpaired, [_freya]);
+    await menu(tester);
+    expect(find.text('Pair with Computer'), findsOneWidget);
+    await centre(tester);
+    expect(find.text('Scan the QR code'), findsOneWidget);
+  });
 
   testWidgets('first launch pairs, syncs and adds Sync to the menu', (
     tester,

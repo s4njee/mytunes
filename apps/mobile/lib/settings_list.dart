@@ -13,12 +13,16 @@ class SettingsList extends StatelessWidget {
     required this.selection,
     required this.onSelect,
     required this.onActivate,
+    this.isEnabled,
+    this.uppercaseValue = true,
   });
 
   final List<(String, String?)> rows;
   final int selection;
   final ValueChanged<int> onSelect;
   final ValueChanged<int> onActivate;
+  final bool Function(int)? isEnabled;
+  final bool uppercaseValue;
 
   @override
   Widget build(BuildContext context) {
@@ -31,12 +35,13 @@ class SettingsList extends StatelessWidget {
       itemBuilder: (context, index) {
         final (label, value) = rows[index];
         final selected = selection == index;
+        final enabled = isEnabled?.call(index) ?? true;
         return WheelItemSemantics(
           label: value == null ? label : '$label, $value',
           number: index + 1,
           total: rows.length,
           selected: selected,
-          enabled: true,
+          enabled: enabled,
           onSelect: () => onSelect(index),
           onActivate: () => onActivate(index),
           child: Row(
@@ -53,12 +58,17 @@ class SettingsList extends StatelessWidget {
                 ),
               ),
               if (value != null)
-                Text(
-                  value.toUpperCase(),
-                  style: MtType.timecode.copyWith(
-                    color: selected ? colors.accent : colors.textCount,
-                    fontWeight: FontWeight.w500,
-                    letterSpacing: 1.2,
+                Flexible(
+                  child: Text(
+                    uppercaseValue ? value.toUpperCase() : value,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    textAlign: TextAlign.end,
+                    style: MtType.timecode.copyWith(
+                      color: selected ? colors.accent : colors.textCount,
+                      fontWeight: FontWeight.w500,
+                      letterSpacing: uppercaseValue ? 1.2 : 0,
+                    ),
                   ),
                 ),
             ],

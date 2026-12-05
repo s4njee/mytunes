@@ -16,6 +16,7 @@ import 'now_playing.dart';
 import 'pod_navigation.dart';
 import 'pod_shell.dart';
 import 'settings_list.dart';
+import 'src/device_settings.dart';
 import 'src/equalizer_settings.dart';
 import 'src/library_pages.dart';
 import 'src/playback_modes.dart';
@@ -110,7 +111,7 @@ class _MyTunesPodState extends State<MyTunesPod> {
         library: widget.library,
         mediaSession: widget.mediaSession,
         syncBackend: widget.syncBackend,
-        onThemeRestored: (mode) {
+        onThemeChanged: (mode) {
           if (_theme != mode) setState(() => _theme = mode);
         },
       ),
@@ -122,13 +123,13 @@ class _LibraryHome extends StatefulWidget {
   const _LibraryHome({
     required this.library,
     required this.mediaSession,
-    required this.onThemeRestored,
+    required this.onThemeChanged,
     this.syncBackend,
   });
 
   final Future<DeviceLibrary>? library;
   final PodMediaSession? mediaSession;
-  final ValueChanged<ThemeMode> onThemeRestored;
+  final ValueChanged<ThemeMode> onThemeChanged;
   final SyncBackend? syncBackend;
 
   @override
@@ -166,6 +167,10 @@ class _LibraryHomeState extends State<_LibraryHome>
   EqualizerSettings? _appliedEqualizer;
   bool _equalizerError = false;
   bool _playbackModesError = false;
+  String? _settingsError;
+  String? _appVersion;
+  WheelClicker _clicker = WheelClicker.both;
+  static const _settingsPlatform = MethodChannel('mytunes/platform');
   bool _hasPlayed = false;
   bool _playing = false;
   bool _startingPlayback = false;
@@ -238,7 +243,8 @@ class _LibraryHomeState extends State<_LibraryHome>
       _playbackModes = saved.playbackModes;
       _volume = saved.volumePercent;
       _theme = saved.theme;
-      widget.onThemeRestored(_theme);
+      _clicker = saved.clicker;
+      widget.onThemeChanged(_theme);
       await _restoreQueue(library, saved);
       _screen = saved.startScreen(DateTime.now(), hasQueue: _queue.isNotEmpty);
     } catch (_) {
@@ -314,6 +320,7 @@ class _LibraryHomeState extends State<_LibraryHome>
       paletteIndex: _artPaletteIndex,
       equalizer: _equalizer,
       playbackModes: _playbackModes,
+      clicker: _clicker,
     ).encode();
     _saves = _saves.then((_) async {
       try {
@@ -408,7 +415,8 @@ class _LibraryHomeState extends State<_LibraryHome>
         navigation == null ||
         navigation.transitioning ||
         navigation.screen == PodScreen.pair ||
-        navigation.screen == PodScreen.sync) {
+        navigation.screen == PodScreen.sync ||
+        navigation.screen == PodScreen.unpairConfirm) {
       return false;
     }
     _startSync(navigation);
@@ -625,7 +633,7 @@ class _LibraryHomeState extends State<_LibraryHome>
     _startingPlayback = true;
     final origin = navigation.screen;
     final entry = navigation.entryKey;
-    final browse = navigation.payload as MusicBrowsePage?;
+    final browse = _payload<MusicBrowsePage>(navigation.payload);
     final selection = navigation.selection;
     try {
       final library = await database;
@@ -858,7 +866,7 @@ class _LibraryHomeState extends State<_LibraryHome>
       return null;
     }
     final index = navigation.selection.clamp(0, count - 1);
-    final page = navigation.payload as MusicBrowsePage?;
+    final page = _payload<MusicBrowsePage>(navigation.payload);
     final Future<List<DeviceTrack>> Function(DeviceLibrary)? load =
         switch (navigation.screen) {
           PodScreen.songs => (_) async => [?await _songs.itemAt(index)],
@@ -892,7 +900,7 @@ class _LibraryHomeState extends State<_LibraryHome>
     }
     _onTheGoWriting = true;
     final entry = navigation.entryKey;
-    final page = navigation.payload as MusicBrowsePage?;
+    final page = _payload<MusicBrowsePage>(navigation.payload);
     try {
       final library = await widget.library!;
       final tracks = await load(library);
@@ -913,7 +921,7 @@ class _LibraryHomeState extends State<_LibraryHome>
       }
       if (mounted && navigation.mounted && navigation.entryKey == entry) {
         _showOnTheGoFeedback(entry, 'Added to On-The-Go', index: index);
-        unawaited(HapticFeedback.mediumImpact());
+        if (_clicker.usesHaptics) unawaited(HapticFeedback.mediumImpact());
       }
     } catch (_) {
       if (mounted) _showOnTheGoFeedback(entry, 'Could not add to On-The-Go');
@@ -961,21 +969,196 @@ class _LibraryHomeState extends State<_LibraryHome>
   String _modeLabel(Enum mode) =>
       mode.name[0].toUpperCase() + mode.name.substring(1);
 
-  List<(String, String?)> _settingsRows(PodScreen screen) => switch (screen) {
-    PodScreen.shuffleSetting => [
-      for (final mode in PlaybackShuffle.values)
-        (_modeLabel(mode), mode == _playbackModes.shuffle ? 'Current' : null),
-    ],
-    PodScreen.repeatSetting => [
-      for (final mode in PlaybackRepeat.values)
-        (_modeLabel(mode), mode == _playbackModes.repeat ? 'Current' : null),
-    ],
-    _ => [
-      ('Shuffle', _modeLabel(_playbackModes.shuffle)),
-      ('Repeat', _modeLabel(_playbackModes.repeat)),
-      ('Equalizer', null),
-    ],
+  T? _payload<T>(Object? data) => data is T ? data : null;
+
+  String _onOff(bool on) => on ? 'On' : 'Off';
+  String _volumeCapLabel(int percent) => percent == 100 ? 'Off' : '$percent%';
+
+  String? _settingValue(DeviceSetting setting) => switch (setting) {
+    DeviceSetting.theme => _modeLabel(_theme),
+    DeviceSetting.shuffle => _modeLabel(_playbackModes.shuffle),
+    DeviceSetting.repeat => _modeLabel(_playbackModes.repeat),
+    DeviceSetting.soundCheck => _onOff(_equalizer.soundCheck),
+    DeviceSetting.eqPreset => _equalizer.preset.label,
+    DeviceSetting.volumeLimit => _volumeCapLabel(_equalizer.volumeCapPercent),
+    DeviceSetting.clicker => _clicker.label,
+    DeviceSetting.gapless => _onOff(_equalizer.gapless),
+    DeviceSetting.about => null,
+    DeviceSetting.unpair => _sync?.computer?.serverName ?? 'Not paired',
   };
+
+  void _changeTheme(ThemeMode mode) {
+    if (_theme == mode) return;
+    setState(() => _theme = mode);
+    widget.onThemeChanged(mode);
+    _scheduleSave();
+  }
+
+  void _changeClicker(WheelClicker clicker) {
+    if (_clicker == clicker) return;
+    setState(() => _clicker = clicker);
+    _scheduleSave();
+  }
+
+  Future<void> _playWheelClick() async {
+    try {
+      await (await widget.library)?.playClick();
+    } catch (_) {
+      // A device without an audio output can still use the wheel.
+    }
+  }
+
+  SettingChoices? _choiceFor(DeviceSetting setting) => switch (setting) {
+    DeviceSetting.theme => SettingChoices.forValues(
+      setting,
+      ThemeMode.values,
+      _theme,
+      _modeLabel,
+      _changeTheme,
+    ),
+    DeviceSetting.shuffle => SettingChoices.forValues(
+      setting,
+      PlaybackShuffle.values,
+      _playbackModes.shuffle,
+      _modeLabel,
+      (mode) => _changePlaybackModes(_playbackModes.copyWith(shuffle: mode)),
+    ),
+    DeviceSetting.repeat => SettingChoices.forValues(
+      setting,
+      PlaybackRepeat.values,
+      _playbackModes.repeat,
+      _modeLabel,
+      (mode) => _changePlaybackModes(_playbackModes.copyWith(repeat: mode)),
+    ),
+    DeviceSetting.soundCheck => SettingChoices.forValues(
+      setting,
+      const [false, true],
+      _equalizer.soundCheck,
+      _onOff,
+      (on) => _changeEqualizer(_equalizer.withSoundCheck(on)),
+    ),
+    DeviceSetting.eqPreset => SettingChoices.forValues(
+      setting,
+      EqPreset.values,
+      _equalizer.preset,
+      (preset) => preset.label,
+      (preset) => _changeEqualizer(_equalizer.withPreset(preset)),
+    ),
+    DeviceSetting.volumeLimit => SettingChoices.forValues(
+      setting,
+      EqualizerSettings.volumeCaps,
+      _equalizer.volumeCapPercent,
+      _volumeCapLabel,
+      (percent) => _changeEqualizer(_equalizer.withVolumeCap(percent)),
+    ),
+    DeviceSetting.clicker => SettingChoices.forValues(
+      setting,
+      WheelClicker.values,
+      _clicker,
+      (clicker) => clicker.label,
+      _changeClicker,
+    ),
+    DeviceSetting.gapless => SettingChoices.forValues(
+      setting,
+      const [false, true],
+      _equalizer.gapless,
+      _onOff,
+      (on) => _changeEqualizer(_equalizer.withGapless(on)),
+    ),
+    DeviceSetting.about || DeviceSetting.unpair => null,
+  };
+
+  bool get _canUnpair =>
+      _sync?.computer != null && !_sync!.syncing && !_sync.unpairing;
+
+  void _openSetting(PodNavigationState navigation, DeviceSetting setting) {
+    if (setting == DeviceSetting.about) {
+      setState(() => _settingsError = null);
+      navigation.push(PodScreen.about);
+      unawaited(_loadAppVersion());
+    } else if (setting == DeviceSetting.unpair) {
+      if (_canUnpair) {
+        setState(() => _settingsError = null);
+        navigation.push(PodScreen.unpairConfirm);
+      }
+    } else if (_choiceFor(setting) case final picker?) {
+      navigation.push(
+        PodScreen.settingChoice,
+        selection: picker.current,
+        payload: picker,
+      );
+    }
+  }
+
+  Future<void> _loadAppVersion() async {
+    if (_appVersion != null) return;
+    try {
+      final version = await _settingsPlatform.invokeMethod<String>(
+        'appVersion',
+      );
+      if (mounted && version != null && version.isNotEmpty) {
+        setState(() => _appVersion = version);
+      }
+    } on PlatformException catch (_) {
+      // The rest of About is still useful.
+    } on MissingPluginException catch (_) {
+      // Desktop widget tests don't have a mobile app bundle.
+    }
+  }
+
+  Future<void> _openProjectSource() async {
+    var opened = false;
+    try {
+      opened =
+          await _settingsPlatform.invokeMethod<bool>('openProjectSource') ??
+          false;
+    } on PlatformException catch (_) {
+      // Keep the address visible in the About row.
+    } on MissingPluginException catch (_) {
+      // The native handler isn't present in widget tests.
+    }
+    if (mounted) {
+      setState(() => _settingsError = opened ? null : 'Could not open source');
+    }
+  }
+
+  Future<void> _unpair(PodNavigationState navigation) async {
+    if (!_canUnpair) return;
+    try {
+      await _sync!.unpair();
+      if (mounted &&
+          navigation.mounted &&
+          navigation.screen == PodScreen.unpairConfirm) {
+        navigation.pop();
+      }
+    } catch (_) {
+      if (mounted) setState(() => _settingsError = 'Could not unpair');
+    }
+  }
+
+  List<(String, String?)> _aboutRows(
+    BuildContext context,
+    LibraryCounts? counts,
+  ) {
+    final last = _sync?.lastSync?.toLocal();
+    final locale = MaterialLocalizations.of(context);
+    return [
+      ('Version', _appVersion ?? 'Unavailable'),
+      ('Songs', counts?.songs.toString() ?? '—'),
+      ('Albums', counts?.albums.toString() ?? '—'),
+      ('Artists', counts?.artists.toString() ?? '—'),
+      ('Playlists', counts?.playlists.toString() ?? '—'),
+      ('Computer', _sync?.computer?.serverName ?? 'Not paired'),
+      (
+        'Last sync',
+        last == null
+            ? 'Never'
+            : '${locale.formatCompactDate(last)} ${locale.formatTimeOfDay(TimeOfDay.fromDateTime(last))}',
+      ),
+      ('Licences', 'MIT / Apache-2.0'),
+      ('Source', 'github.com/s4njee/mytunes'),
+    ];
+  }
 
   VoidCallback? _centreAction(
     PodNavigationState navigation,
@@ -1050,40 +1233,28 @@ class _LibraryHomeState extends State<_LibraryHome>
             ? navigation.pop
             : () => unawaited(_clearOnTheGo(navigation));
       case PodScreen.settings:
+        final setting = DeviceSetting.values[navigation.selection];
+        return setting == DeviceSetting.unpair && !_canUnpair
+            ? null
+            : () => _openSetting(navigation, setting);
+      case PodScreen.settingChoice:
+        final picker = _payload<SettingChoices>(navigation.payload);
+        if (picker == null) return null;
         return () {
-          switch (navigation.selection) {
-            case 0:
-              navigation.push(
-                PodScreen.shuffleSetting,
-                selection: _playbackModes.shuffle.index,
-              );
-            case 1:
-              navigation.push(
-                PodScreen.repeatSetting,
-                selection: _playbackModes.repeat.index,
-              );
-            default:
-              navigation.push(PodScreen.equalizer);
-          }
-        };
-      case PodScreen.shuffleSetting:
-        return () {
-          _changePlaybackModes(
-            _playbackModes.copyWith(
-              shuffle: PlaybackShuffle.values[navigation.selection],
-            ),
-          );
+          picker.select(navigation.selection);
           navigation.pop();
         };
-      case PodScreen.repeatSetting:
-        return () {
-          _changePlaybackModes(
-            _playbackModes.copyWith(
-              repeat: PlaybackRepeat.values[navigation.selection],
-            ),
-          );
-          navigation.pop();
+      case PodScreen.about:
+        return switch (navigation.selection) {
+          7 => () => Navigator.of(context).pushNamed('/licences'),
+          8 => () => unawaited(_openProjectSource()),
+          _ => null,
         };
+      case PodScreen.unpairConfirm:
+        if (_sync?.unpairing == true) return null;
+        return navigation.selection == 0
+            ? navigation.pop
+            : () => unawaited(_unpair(navigation));
       case PodScreen.songs when (counts?.songs ?? 0) > 0:
       case PodScreen.albums when (counts?.albums ?? 0) > 0:
       case PodScreen.queue when _queue.isNotEmpty:
@@ -1105,9 +1276,11 @@ class _LibraryHomeState extends State<_LibraryHome>
         PodScreen.music => LibraryMenuItem.musicItems.length,
         PodScreen.browse =>
           (navigation.payload as MusicBrowsePage?)?.count ?? 0,
-        PodScreen.settings ||
-        PodScreen.shuffleSetting ||
-        PodScreen.repeatSetting => _settingsRows(navigation.screen).length,
+        PodScreen.settings => DeviceSetting.values.length,
+        PodScreen.settingChoice =>
+          _payload<SettingChoices>(navigation.payload)?.labels.length ?? 0,
+        PodScreen.about => 9,
+        PodScreen.unpairConfirm => 2,
         PodScreen.albums => counts?.albums ?? 0,
         PodScreen.songs => counts?.songs ?? 0,
         PodScreen.queue => _queue.length,
@@ -1147,7 +1320,7 @@ class _LibraryHomeState extends State<_LibraryHome>
       PodScreen.albums => AlphabetList.albums,
       _ => null,
     };
-    final page = navigation.payload as MusicBrowsePage?;
+    final page = _payload<MusicBrowsePage>(navigation.payload);
     if (count < 12 ||
         (list == null && page?.alphabetical != true) ||
         !_alphabetSpin.step(direction)) {
@@ -1240,7 +1413,9 @@ class _LibraryHomeState extends State<_LibraryHome>
       );
     }
     if (_syncSpec(screen) case final spec?) return spec.display;
-    final page = PodNavigationState.payloadOf(context) as MusicBrowsePage?;
+    final payload = PodNavigationState.payloadOf(context);
+    final page = _payload<MusicBrowsePage>(payload);
+    final picker = _payload<SettingChoices>(payload);
     final browseStatus = switch (entry) {
       _ when _openingBrowse == entry && entry != null => 'Opening…',
       _ when _browseError == entry && entry != null => 'Could not open list',
@@ -1298,20 +1473,65 @@ class _LibraryHomeState extends State<_LibraryHome>
           items: LibraryMenuItem.musicItems,
         ),
       ),
-      PodScreen.settings ||
-      PodScreen.shuffleSetting ||
-      PodScreen.repeatSetting => PodDisplay(
-        eyebrow: switch (screen) {
-          PodScreen.shuffleSetting => 'Shuffle',
-          PodScreen.repeatSetting => 'Repeat',
-          _ => 'Settings',
-        },
-        metadata: _playbackModesError ? 'Could not apply settings' : '',
+      PodScreen.settings => PodDisplay(
+        eyebrow: 'Settings',
+        metadata: _playbackModesError || _equalizerError
+            ? 'Could not apply settings'
+            : '',
         body: SettingsList(
-          rows: _settingsRows(screen),
+          rows: [
+            for (final setting in DeviceSetting.values)
+              (setting.label, _settingValue(setting)),
+          ],
           selection: selection,
           onSelect: select,
           onActivate: activate,
+          isEnabled: (index) =>
+              DeviceSetting.values[index] != DeviceSetting.unpair || _canUnpair,
+        ),
+      ),
+      PodScreen.settingChoice => PodDisplay(
+        eyebrow: picker?.title ?? 'Settings',
+        metadata: '',
+        body: SettingsList(
+          rows: [
+            if (picker != null)
+              for (final (index, label) in picker.labels.indexed)
+                (label, index == picker.current ? 'Current' : null),
+          ],
+          selection: selection,
+          onSelect: select,
+          onActivate: activate,
+        ),
+      ),
+      PodScreen.about => PodDisplay(
+        eyebrow: 'About',
+        metadata: _settingsError ?? 'MyTunes Pod',
+        body: SettingsList(
+          rows: _aboutRows(context, counts),
+          selection: selection,
+          onSelect: select,
+          onActivate: activate,
+          isEnabled: (index) => index >= 7,
+          uppercaseValue: false,
+        ),
+      ),
+      PodScreen.unpairConfirm => PodDisplay(
+        eyebrow: 'Unpair',
+        metadata: _settingsError ?? '',
+        body: PodStack(
+          children: [
+            PodMessage(
+              title: 'Unpair from ${_sync?.computerName ?? 'your computer'}?',
+              body: 'Downloaded songs stay on this phone. To reconnect, scan a new QR code.',
+            ),
+            PodChoices(
+              choices: const ['Keep Pairing', 'Unpair'],
+              selection: selection,
+              onSelect: select,
+              onActivate: activate,
+            ),
+          ],
         ),
       ),
       PodScreen.browse when page != null => PodDisplay(
@@ -1410,7 +1630,9 @@ class _LibraryHomeState extends State<_LibraryHome>
       PodScreen.nowPlaying => _nowPlaying(),
       PodScreen.equalizer => PodDisplay(
         eyebrow: 'Equalizer',
-        metadata: _equalizerError ? 'Could not apply settings' : 'Custom',
+        metadata: _equalizerError
+            ? 'Could not apply settings'
+            : _equalizer.preset.label,
         body: Equalizer(
           settings: _equalizer,
           shuffleAlbums: _playbackModes.shuffle == PlaybackShuffle.albums,
@@ -1524,8 +1746,9 @@ class _LibraryHomeState extends State<_LibraryHome>
               PodScreen.sync ||
               PodScreen.clearOnTheGo ||
               PodScreen.browse => PodScreen.menu,
-              PodScreen.shuffleSetting ||
-              PodScreen.repeatSetting => PodScreen.settings,
+              PodScreen.settingChoice ||
+              PodScreen.about ||
+              PodScreen.unpairConfirm => PodScreen.settings,
               _ => screen,
             };
             _scheduleSave();
@@ -1543,6 +1766,10 @@ class _LibraryHomeState extends State<_LibraryHome>
               final choices = spec.choices.length;
               return ClickWheel(
                 screen: PodScreen.menu,
+                haptics: _clicker.usesHaptics,
+                onClickSound: _clicker.playsSound
+                    ? () => unawaited(_playWheelClick())
+                    : null,
                 centreLabel: spec.centreLabel,
                 hint: spec.hint,
                 onMenu: _syncMenu(navigation),
@@ -1556,7 +1783,7 @@ class _LibraryHomeState extends State<_LibraryHome>
             final now = navigation.screen == PodScreen.nowPlaying;
             final equalizer = navigation.screen == PodScreen.equalizer;
             final hasQueue = _queue.isNotEmpty;
-            final browse = navigation.payload as MusicBrowsePage?;
+            final browse = _payload<MusicBrowsePage>(navigation.payload);
             final browseChoice =
                 navigation.screen == PodScreen.browse &&
                 (browse?.tracks == null ||
@@ -1565,6 +1792,10 @@ class _LibraryHomeState extends State<_LibraryHome>
             final bands = EqualizerSettings.frequencies;
             return ClickWheel(
               screen: navigation.screen,
+              haptics: _clicker.usesHaptics,
+              onClickSound: _clicker.playsSound
+                  ? () => unawaited(_playWheelClick())
+                  : null,
               playing: _playing,
               centreLabel: browseChoice ? 'SELECT' : null,
               eqBand: equalizer && navigation.selection < bands.length

@@ -50,6 +50,14 @@ enum PlatformChannel {
           UIApplication.shared.open(url)
         }
         result(nil)
+      case "appVersion":
+        result(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString"))
+      case "openProjectSource":
+        guard let url = URL(string: "https://github.com/s4njee/mytunes") else {
+          result(false)
+          return
+        }
+        UIApplication.shared.open(url) { opened in result(opened) }
       case "deviceInfo":
         // How this phone appears in the computer's Devices list. Since iOS 16
         // the name is generic ("iPhone") without a special entitlement, so the

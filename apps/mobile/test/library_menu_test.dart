@@ -4,7 +4,7 @@ import 'dart:ui' show ImageByteFormat, SemanticsAction, SemanticsRole;
 
 import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
 import 'package:flutter/services.dart'
-    show FontLoader, SystemChannels, rootBundle;
+    show FontLoader, MethodChannel, SystemChannels, rootBundle;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart' show ThemeMode;
@@ -13,6 +13,7 @@ import 'package:mytunes_pod/albums_grid.dart';
 import 'package:mytunes_pod/click_wheel.dart';
 import 'package:mytunes_pod/main.dart';
 import 'package:mytunes_pod/pod_navigation.dart';
+import 'package:mytunes_pod/src/device_settings.dart';
 import 'package:mytunes_pod/src/equalizer_settings.dart';
 import 'package:mytunes_pod/src/pod_session.dart';
 import 'package:mytunes_pod/src/rust/api/device.dart';
@@ -145,7 +146,7 @@ void main() {
       await _back(tester);
       await _back(tester);
       await _select(tester, 5); // Settings.
-      await _select(tester, 1); // Repeat.
+      await _select(tester, DeviceSetting.repeat.index);
       await _select(tester, 1); // One.
       await capture('${brightness.name}-settings');
       await _back(tester);
@@ -651,17 +652,17 @@ void main() {
       await _back(tester); // Music.
       await _back(tester); // Menu.
       await _select(tester, 5); // Settings, after Now Playing appears.
-      await _select(tester, 0); // Shuffle.
+      await _select(tester, DeviceSetting.shuffle.index);
       expect(_navigation(tester).selection, 2); // Current Albums choice.
       await _select(tester, 1); // Songs.
       expect(_navigation(tester).screen, PodScreen.settings);
-      expect(_navigation(tester).selection, 0);
+      expect(_navigation(tester).selection, DeviceSetting.shuffle.index);
       expect(library.shuffle, PlaybackShuffle.songs);
 
-      await _select(tester, 1); // Repeat.
+      await _select(tester, DeviceSetting.repeat.index);
       await _select(tester, 2); // All.
       expect(library.repeat, PlaybackRepeat.all);
-      await _select(tester, 1); // Repeat.
+      await _select(tester, DeviceSetting.repeat.index);
       await _select(tester, 1); // One.
       expect(library.repeat, PlaybackRepeat.one);
       await _back(tester);
@@ -685,6 +686,99 @@ void main() {
       expect(library.repeat, PlaybackRepeat.one);
     },
   );
+
+  _libraryTest('device settings apply live and restore the same choices', (
+    tester,
+  ) async {
+    _portrait(tester);
+    final library = _LibraryStub(songCount: 3);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const platform = MethodChannel('mytunes/platform');
+    final aboutCalls = <String>[];
+    messenger.setMockMethodCallHandler(platform, (call) async {
+      aboutCalls.add(call.method);
+      return call.method == 'appVersion' ? '1.2.3' : true;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(platform, null));
+    await tester.pumpWidget(MyTunesPod(library: Future.value(library)));
+    await tester.pumpAndSettle();
+    await _enterMusic(tester, 2);
+    await _select(tester, 0);
+    for (var i = 0; i < 3; i++) {
+      await _back(tester);
+    }
+    await _select(tester, 5); // Settings.
+
+    Future<void> choose(DeviceSetting setting, int option) async {
+      await _select(tester, setting.index);
+      await _select(tester, option);
+      expect(_navigation(tester).screen, PodScreen.settings);
+      expect(_navigation(tester).selection, setting.index);
+    }
+
+    await choose(DeviceSetting.theme, ThemeMode.dark.index);
+    expect(MtTheme.of(tester.element(find.text('Theme'))), MtTheme.dark);
+    await choose(DeviceSetting.soundCheck, 1);
+    expect(library.soundCheck, PlaybackSoundCheck.track);
+    await choose(DeviceSetting.eqPreset, EqPreset.bassBooster.index);
+    expect(library.gains, EqPreset.bassBooster.curve);
+    await choose(
+      DeviceSetting.volumeLimit,
+      EqualizerSettings.volumeCaps.indexOf(35),
+    );
+    expect(library.volumeCap, 0.35);
+    await choose(DeviceSetting.gapless, 0);
+    expect(library.gapless, false);
+    await choose(DeviceSetting.clicker, WheelClicker.sound.index);
+    expect(_wheel(tester).haptics, isFalse);
+    _wheel(tester).onClickSound!();
+    await tester.pump();
+    expect(library.wheelClicks, 1);
+    await choose(DeviceSetting.clicker, WheelClicker.off.index);
+    expect(_wheel(tester).onClickSound, isNull);
+    expect(_wheel(tester).haptics, isFalse);
+
+    await _select(tester, DeviceSetting.about.index);
+    expect(find.text('1.2.3'), findsOneWidget);
+    await _select(tester, 8); // Source.
+    expect(aboutCalls, ['appVersion', 'openProjectSource']);
+    await _back(tester);
+
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    final saved = PodSession.decode(library.settings[PodSession.storageKey])!;
+    expect(saved.clicker, WheelClicker.off);
+    expect(saved.theme, ThemeMode.dark);
+    expect(saved.equalizer.preset, EqPreset.bassBooster);
+    await tester.pumpWidget(const SizedBox.shrink());
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    library
+      ..soundCheck = null
+      ..volumeCap = null
+      ..gapless = null
+      ..gains = null;
+    await tester.pumpWidget(MyTunesPod(library: Future.value(library)));
+    await tester.pumpAndSettle();
+    expect(_navigation(tester).screen, PodScreen.settings);
+    expect(_wheel(tester).haptics, isFalse);
+    expect(_wheel(tester).onClickSound, isNull);
+    expect(MtTheme.of(tester.element(find.text('Theme'))), MtTheme.dark);
+    expect(library.soundCheck, PlaybackSoundCheck.track);
+    expect(library.volumeCap, 0.35);
+    expect(library.gapless, false);
+    expect(library.gains, EqPreset.bassBooster.curve);
+  });
+
+  test('presets preserve the custom curve and an edit switches to Custom', () {
+    final initial = const EqualizerSettings().adjust(1, 1);
+    final flat = initial.withPreset(EqPreset.flat);
+    expect(flat.gains, [0, 0, 0, 0, 0]);
+    final restored = EqualizerSettings.fromJson(flat.toJson());
+    expect(restored.withPreset(EqPreset.custom).gains, initial.gains);
+    final tuned = restored.adjust(0, 1);
+    expect(tuned.preset, EqPreset.custom);
+    expect(tuned.gains, [1, 0, 0, 0, 0]);
+  });
 
   _libraryTest('background flush and cold launch retain the paused queue', (
     tester,
@@ -860,6 +954,8 @@ class _LibraryStub implements DeviceLibrary {
   final onTheGo = <DeviceTrack>[];
   List<int>? gains;
   bool? gapless;
+  PlaybackSoundCheck? soundCheck;
+  int wheelClicks = 0;
   double? volumeCap;
   PlaybackShuffle? shuffle;
   PlaybackRepeat? repeat;
@@ -1052,6 +1148,9 @@ class _LibraryStub implements DeviceLibrary {
       this.volume = volume;
 
   @override
+  Future<void> playClick() async => wheelClicks++;
+
+  @override
   Future<void> setEq({required List<int> gains}) async => this.gains = gains;
 
   @override
@@ -1061,6 +1160,7 @@ class _LibraryStub implements DeviceLibrary {
     required double volumeLimit,
   }) async {
     this.gapless = gapless;
+    this.soundCheck = soundCheck;
     volumeCap = volumeLimit;
   }
 

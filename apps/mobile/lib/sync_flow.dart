@@ -28,6 +28,7 @@ abstract interface class SyncCancellation {
 abstract interface class SyncBackend {
   Future<PairedComputer?> loadComputer();
   Future<DateTime?> loadLastSync();
+  Future<void> unpair(PairedComputer computer);
   PairingCodeInfo? parse(String text);
   Future<PairedComputer> pair(String code);
   Future<String?> reportPresence(
@@ -103,6 +104,7 @@ class RustSyncBackend implements SyncBackend {
   }
 
   Future<void> _saveComputer(PairedComputer computer) async {
+    await (await library).settingsSet(key: _lastSyncKey, valueJson: 'null');
     await _secure.write(
       key: _pinKey(computer.libraryId, computer.deviceId),
       value: computer.fingerprint,
@@ -124,6 +126,22 @@ class RustSyncBackend implements SyncBackend {
     final json = await (await library).settingsGet(key: _lastSyncKey);
     final ms = json == null ? null : int.tryParse(json);
     return ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
+  }
+
+  @override
+  Future<void> unpair(PairedComputer computer) async {
+    final settings = await library;
+    // Keep the phone's identity and downloaded music. A new connection still
+    // requires scanning a fresh desktop QR.
+    await settings.settingsSet(key: _computerKey, valueJson: 'null');
+    try {
+      await Future.wait([
+        settings.settingsSet(key: _lastSyncKey, valueJson: 'null'),
+        _secure.delete(key: _pinKey(computer.libraryId, computer.deviceId)),
+      ]);
+    } catch (_) {
+      // An obsolete pin or timestamp is unreachable without the pairing record.
+    }
   }
 
   Future<SyncIdentity> _identity() async {
@@ -221,12 +239,7 @@ class RustSyncBackend implements SyncBackend {
         )) {
           if (update.stage == SyncStage.revoked) {
             try {
-              final settings = await library;
-              await settings.settingsSet(key: _computerKey, valueJson: 'null');
-              await settings.settingsSet(key: _lastSyncKey, valueJson: 'null');
-              await _secure.delete(
-                key: _pinKey(computer.libraryId, computer.deviceId),
-              );
+              await unpair(computer);
             } catch (_) {
               // A failed local write must not suppress the server's decision.
             }
@@ -319,6 +332,8 @@ class SyncController extends ChangeNotifier {
   bool _foreground = true;
   bool _checkingPresence = false;
   bool _allowAutomaticSync = false;
+  bool unpairing = false;
+  bool _disposed = false;
   String? _lastDesktopRequest;
   Timer? _presenceTimer;
 
@@ -330,7 +345,7 @@ class SyncController extends ChangeNotifier {
   Future<void> load() async {
     try {
       computer = await backend.loadComputer();
-      lastSync = await backend.loadLastSync();
+      lastSync = computer == null ? null : await backend.loadLastSync();
     } catch (_) {
       // A damaged saved computer just means pairing again.
     }
@@ -343,7 +358,7 @@ class SyncController extends ChangeNotifier {
   void _refreshPresenceTimer() {
     _presenceTimer?.cancel();
     _presenceTimer = null;
-    if (!_foreground || computer == null) return;
+    if (_disposed || !_foreground || computer == null) return;
     unawaited(_reportPresence());
     _presenceTimer = Timer.periodic(
       const Duration(seconds: 15),
@@ -356,6 +371,7 @@ class SyncController extends ChangeNotifier {
     if (!_foreground ||
         paired == null ||
         _checkingPresence ||
+        unpairing ||
         _updates != null) {
       return;
     }
@@ -367,6 +383,7 @@ class SyncController extends ChangeNotifier {
       );
       if (_foreground &&
           computer == paired &&
+          !unpairing &&
           _updates == null &&
           request != null &&
           request != _lastDesktopRequest &&
@@ -382,7 +399,28 @@ class SyncController extends ChangeNotifier {
 
   void _set(VoidCallback change) {
     change();
-    notifyListeners();
+    if (!_disposed) notifyListeners();
+  }
+
+  /// Forget the connection on this phone without touching its library.
+  Future<void> unpair() async {
+    final paired = computer;
+    if (paired == null || unpairing || _updates != null) return;
+    unpairing = true;
+    try {
+      await backend.unpair(paired);
+      computer = null;
+      lastSync = null;
+      pairName = null;
+      _code = null;
+      _lastDesktopRequest = null;
+      _resumeOnForeground = false;
+      _allowAutomaticSync = false;
+    } finally {
+      unpairing = false;
+      _refreshPresenceTimer();
+    }
+    if (!_disposed) notifyListeners();
   }
 
   void startScan() => _set(() {
@@ -437,6 +475,7 @@ class SyncController extends ChangeNotifier {
       final paired = await backend.pair(_code!);
       _set(() {
         computer = paired;
+        lastSync = null;
         // Later must not silently turn into an automatic first sync.
         _allowAutomaticSync = false;
         _lastDesktopRequest = null;
@@ -458,7 +497,7 @@ class SyncController extends ChangeNotifier {
   /// Starts a sync with the paired computer.
   void startSync() {
     final target = computer;
-    if (target == null || _updates != null) return;
+    if (target == null || _updates != null || unpairing) return;
     _stoppedByOwner = false;
     _revoked = false;
     _set(() {
@@ -609,6 +648,7 @@ class SyncController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _foreground = false;
     _runGeneration++;
     _presenceTimer?.cancel();
