@@ -10,6 +10,7 @@ import 'click_wheel.dart';
 import 'dev_import.dart';
 import 'equalizer.dart';
 import 'library_menu.dart';
+import 'music_browse.dart';
 import 'now_playing.dart';
 import 'pod_navigation.dart';
 import 'pod_shell.dart';
@@ -146,6 +147,7 @@ class _LibraryHomeState extends State<_LibraryHome>
   String? _notice;
   List<DeviceTrack> _queue = const [];
   int? _queueIndex;
+  bool _queueUsesFixedOrder = false;
   String? _albumArtwork;
   int? _albumYear;
   int _artPaletteIndex = 0;
@@ -163,6 +165,8 @@ class _LibraryHomeState extends State<_LibraryHome>
   bool _playing = false;
   bool _startingPlayback = false;
   PodScreen? _playbackError;
+  Object? _openingBrowse;
+  Object? _browseError;
   bool _restoring = false;
   PodScreen _screen = PodScreen.menu;
   ThemeMode _theme = ThemeMode.system;
@@ -235,6 +239,7 @@ class _LibraryHomeState extends State<_LibraryHome>
         .length
         .clamp(0, tracks.length - 1);
     final track = tracks[index];
+    _queueUsesFixedOrder = saved.queueUsesFixedOrder;
     await _preparePlayer(library);
     if (!mounted) return;
     await library.loadQueue(
@@ -277,6 +282,7 @@ class _LibraryHomeState extends State<_LibraryHome>
     final session = PodSession(
       trackIds: _queue.map((track) => track.id).toList(growable: false),
       queueIndex: _queueIndex ?? 0,
+      queueUsesFixedOrder: _queueUsesFixedOrder,
       positionMs: position,
       volumePercent: _volume,
       screen: _screen,
@@ -342,7 +348,8 @@ class _LibraryHomeState extends State<_LibraryHome>
   }
 
   List<LibraryMenuItem> get _menuItems => [
-    ...LibraryMenuItem.unpaired,
+    for (final item in LibraryMenuItem.unpaired)
+      if (item != LibraryMenuItem.nowPlaying || _hasPlayed) item,
     if (_sync?.loaded == true) LibraryMenuItem.sync,
   ];
 
@@ -479,7 +486,11 @@ class _LibraryHomeState extends State<_LibraryHome>
       await _withTransport((library) async {
         if (!identical(settings, _equalizer)) return;
         if (_playerConfigured) {
-          await settings.apply(library, previous: _appliedEqualizer);
+          await settings.apply(
+            library,
+            previous: _appliedEqualizer,
+            applyShuffle: !_queueUsesFixedOrder,
+          );
           _appliedEqualizer = settings;
         }
       });
@@ -513,11 +524,47 @@ class _LibraryHomeState extends State<_LibraryHome>
     }
   }
 
-  Future<void> _playSelection(PodNavigationState navigation) async {
+  Future<void> _openBrowse(
+    PodNavigationState navigation,
+    Future<MusicBrowsePage> Function(MusicBrowser) load,
+  ) async {
+    final database = widget.library;
+    final origin = navigation.entryKey;
+    if (database == null ||
+        _openingBrowse == origin ||
+        navigation.transitioning) {
+      return;
+    }
+    setState(() {
+      _openingBrowse = origin;
+      _browseError = null;
+    });
+    try {
+      final page = await load(MusicBrowser(await database));
+      if (mounted && navigation.mounted && navigation.entryKey == origin) {
+        navigation.push(PodScreen.browse, payload: page);
+      }
+    } catch (_) {
+      if (mounted && navigation.mounted && navigation.entryKey == origin) {
+        setState(() => _browseError = origin);
+      }
+    } finally {
+      if (mounted && _openingBrowse == origin) {
+        setState(() => _openingBrowse = null);
+      }
+    }
+  }
+
+  Future<void> _playSelection(
+    PodNavigationState navigation, {
+    bool shuffle = false,
+  }) async {
     final database = widget.library;
     if (database == null || _startingPlayback) return;
     _startingPlayback = true;
     final origin = navigation.screen;
+    final entry = navigation.entryKey;
+    final browse = navigation.payload as MusicBrowsePage?;
     final selection = navigation.selection;
     try {
       final library = await database;
@@ -525,20 +572,36 @@ class _LibraryHomeState extends State<_LibraryHome>
           ? await _albums.itemAt(selection)
           : null;
       final tracks = switch (origin) {
+        _ when shuffle => (await library.browseSongs(
+          filter: const BrowseFilter(),
+        )).toList()..shuffle(),
         PodScreen.albums when album != null => await library.albumTracks(
           id: album.id,
         ),
         PodScreen.songs => [?await _songs.itemAt(selection)],
+        PodScreen.browse => browse?.tracks ?? const <DeviceTrack>[],
         PodScreen.queue => _queue,
         _ => const <DeviceTrack>[],
       };
       if (tracks.isEmpty || !mounted) return;
-      final startIndex = origin == PodScreen.queue ? selection : 0;
+      final startIndex =
+          !shuffle && (origin == PodScreen.queue || origin == PodScreen.browse)
+          ? selection.clamp(0, tracks.length - 1)
+          : 0;
       await _withTransport((library) async {
-        if (!navigation.mounted || navigation.screen != origin) return;
+        if (!navigation.mounted || navigation.entryKey != entry) return;
         _scrub.cancel();
         await _preparePlayer(library);
         if (!mounted) return;
+        // The root action already shuffled this queue. Album shuffle in the
+        // player would regroup the songs and undo that choice.
+        final fixedOrder =
+            shuffle || (origin == PodScreen.queue && _queueUsesFixedOrder);
+        if (fixedOrder != _queueUsesFixedOrder) {
+          await library.setShuffle(
+            mode: fixedOrder ? PlaybackShuffle.off : _equalizer.shuffleMode,
+          );
+        }
         await library.loadQueue(
           trackIds: tracks.map((track) => track.id).toList(growable: false),
           startIndex: startIndex,
@@ -547,6 +610,7 @@ class _LibraryHomeState extends State<_LibraryHome>
         setState(() {
           _queue = tracks;
           _queueIndex = startIndex;
+          _queueUsesFixedOrder = fixedOrder;
           if (origin != PodScreen.queue) {
             _albumArtwork = album?.artworkId;
             _albumYear = album?.id.year;
@@ -560,7 +624,7 @@ class _LibraryHomeState extends State<_LibraryHome>
             _playbackError = null;
           });
           _scheduleSave();
-          if (navigation.mounted && navigation.screen == origin) {
+          if (navigation.mounted && navigation.entryKey == entry) {
             navigation.push(PodScreen.nowPlaying);
           }
         }
@@ -619,7 +683,10 @@ class _LibraryHomeState extends State<_LibraryHome>
   Future<void> _preparePlayer(DeviceLibrary library) async {
     if (_playerConfigured) return;
     final equalizer = _equalizer;
-    await equalizer.apply(library);
+    await equalizer.apply(library, applyShuffle: !_queueUsesFixedOrder);
+    if (_queueUsesFixedOrder) {
+      await library.setShuffle(mode: PlaybackShuffle.off);
+    }
     _appliedEqualizer = equalizer;
     await library.setVolume(volume: _volume / 100);
     if (!mounted) return;
@@ -747,10 +814,49 @@ class _LibraryHomeState extends State<_LibraryHome>
           };
         }
         if (item == LibraryMenuItem.nowPlaying && !_hasPlayed) return null;
+        if (item == LibraryMenuItem.shuffleSongs) {
+          return (counts?.songs ?? 0) > 0
+              ? () => unawaited(_playSelection(navigation, shuffle: true))
+              : null;
+        }
         final initialIndex = item == LibraryMenuItem.queue && _queue.isNotEmpty
             ? (_queueIndex ?? 0).clamp(0, _queue.length - 1)
             : 0;
         return () => navigation.push(item.destination, selection: initialIndex);
+      case PodScreen.music:
+        final items = LibraryMenuItem.musicItems;
+        final item = items[navigation.selection.clamp(0, items.length - 1)];
+        final load = switch (item) {
+          LibraryMenuItem.playlists => (
+            MusicBrowser browser,
+          ) => browser.playlists(),
+          LibraryMenuItem.artists => (MusicBrowser browser) => browser.groups(
+            BrowseFacet.artist,
+          ),
+          LibraryMenuItem.genres => (MusicBrowser browser) => browser.groups(
+            BrowseFacet.genre,
+          ),
+          LibraryMenuItem.composers => (MusicBrowser browser) => browser.groups(
+            BrowseFacet.composer,
+          ),
+          _ => null,
+        };
+        if (load != null) {
+          return widget.library == null
+              ? null
+              : () => unawaited(_openBrowse(navigation, load));
+        }
+        return () => navigation.push(item.destination);
+      case PodScreen.browse:
+        final page = navigation.payload as MusicBrowsePage?;
+        if (page == null || page.count == 0) return null;
+        if (page.tracks != null) {
+          return () => unawaited(_playSelection(navigation));
+        }
+        final row = page.rows[navigation.selection.clamp(0, page.count - 1)];
+        return () => unawaited(_openBrowse(navigation, (_) => row.open()));
+      case PodScreen.settings:
+        return () => navigation.push(PodScreen.equalizer);
       case PodScreen.songs when (counts?.songs ?? 0) > 0:
       case PodScreen.albums when (counts?.albums ?? 0) > 0:
       case PodScreen.queue when _queue.isNotEmpty:
@@ -766,9 +872,13 @@ class _LibraryHomeState extends State<_LibraryHome>
     }
   }
 
-  int _selectionCount(PodScreen screen, LibraryCounts? counts) =>
-      switch (screen) {
+  int _selectionCount(PodNavigationState navigation, LibraryCounts? counts) =>
+      switch (navigation.screen) {
         PodScreen.menu => _showEmptyLibrary(counts) ? 1 : _menuItems.length,
+        PodScreen.music => LibraryMenuItem.musicItems.length,
+        PodScreen.browse =>
+          (navigation.payload as MusicBrowsePage?)?.count ?? 0,
+        PodScreen.settings => 1,
         PodScreen.albums => counts?.albums ?? 0,
         PodScreen.songs => counts?.songs ?? 0,
         PodScreen.queue => _queue.length,
@@ -784,12 +894,13 @@ class _LibraryHomeState extends State<_LibraryHome>
   ) {
     final library = widget.library;
     final navigation = context.findAncestorStateOfType<PodNavigationState>()!;
+    final entry = PodNavigationState.entryKeyOf(context);
     void select(int index) {
-      if (navigation.screen == screen) navigation.select(index);
+      if (navigation.entryKey == entry) navigation.select(index);
     }
 
     void activate(int index) {
-      if (navigation.screen != screen) return;
+      if (navigation.entryKey != entry) return;
       select(index);
       _centreAction(navigation, counts)?.call();
     }
@@ -810,6 +921,12 @@ class _LibraryHomeState extends State<_LibraryHome>
       );
     }
     if (_syncSpec(screen) case final spec?) return spec.display;
+    final page = PodNavigationState.payloadOf(context) as MusicBrowsePage?;
+    final browseStatus = switch (entry) {
+      _ when _openingBrowse == entry && entry != null => 'Opening…',
+      _ when _browseError == entry && entry != null => 'Could not open list',
+      _ => null,
+    };
     return switch (screen) {
       PodScreen.menu => PodDisplay(
         eyebrow: 'Library',
@@ -848,6 +965,41 @@ class _LibraryHomeState extends State<_LibraryHome>
           ],
         ),
       ),
+      PodScreen.music || PodScreen.settings => PodDisplay(
+        eyebrow: screen == PodScreen.music ? 'Music' : 'Settings',
+        metadata:
+            browseStatus ?? (screen == PodScreen.music ? libraryMetadata : ''),
+        body: LibraryMenu(
+          selection: selection,
+          albums: counts?.albums,
+          songs: counts?.songs,
+          queueLength: _queue.length,
+          hasPlayed: _hasPlayed,
+          onSelect: select,
+          onActivate: activate,
+          items: screen == PodScreen.music
+              ? LibraryMenuItem.musicItems
+              : const [LibraryMenuItem.equalizer],
+        ),
+      ),
+      PodScreen.browse when page != null => PodDisplay(
+        eyebrow: page.title,
+        metadata:
+            browseStatus ??
+            (_playbackError == screen
+                ? 'Could not play song'
+                : _countLabel(
+                    page.count,
+                    page.tracks == null ? 'item' : 'song',
+                  )),
+        body: MusicBrowseList(
+          page: page,
+          selection: selection,
+          onSelect: select,
+          onActivate: activate,
+        ),
+      ),
+      PodScreen.browse => const SizedBox.shrink(),
       PodScreen.albums => PodDisplay(
         eyebrow: 'Albums',
         metadata: _playbackError == screen
@@ -999,8 +1151,11 @@ class _LibraryHomeState extends State<_LibraryHome>
           initialScreen: _screen,
           initialSelection: _screen == PodScreen.queue ? _queueIndex ?? 0 : 0,
           onScreenChanged: (screen) {
-            // Pairing and syncing never resume after a restart.
-            _screen = screen == PodScreen.pair || screen == PodScreen.sync
+            // These screens need transient route data or an active sync.
+            _screen =
+                screen == PodScreen.pair ||
+                    screen == PodScreen.sync ||
+                    screen == PodScreen.browse
                 ? PodScreen.menu
                 : screen;
             _scheduleSave();
@@ -1021,7 +1176,7 @@ class _LibraryHomeState extends State<_LibraryHome>
                     : (direction) => _sync!.moveChoice(direction, choices),
               );
             }
-            final count = _selectionCount(navigation.screen, counts);
+            final count = _selectionCount(navigation, counts);
             final now = navigation.screen == PodScreen.nowPlaying;
             final equalizer = navigation.screen == PodScreen.equalizer;
             final hasQueue = _queue.isNotEmpty;
@@ -1032,7 +1187,7 @@ class _LibraryHomeState extends State<_LibraryHome>
               eqBand: equalizer && navigation.selection < bands.length
                   ? bands[navigation.selection]
                   : null,
-              onMenu: navigation.menu,
+              onMenu: navigation.pop,
               onCentre: _centreAction(navigation, counts),
               onPrevious: hasQueue ? () => _skip(forward: false) : null,
               onNext: hasQueue ? () => _skip(forward: true) : null,

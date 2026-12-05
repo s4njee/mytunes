@@ -42,6 +42,21 @@ abstract class DeviceLibrary implements RustOpaqueInterface {
     required ThumbnailSize size,
   });
 
+  /// List albums within the selected artist, genre or composer, retaining release identity.
+  Future<List<DeviceAlbum>> browseAlbums({required BrowseFilter filter});
+
+  /// List the tagged groups inside the current Music menu, with track counts.
+  Future<List<BrowseGroup>> browseGroups({
+    required BrowseFacet facet,
+    required BrowseFilter filter,
+  });
+
+  /// Read a scoped playback list, in song order or in disc/track order for one album.
+  Future<List<DeviceTrack>> browseSongs({
+    required BrowseFilter filter,
+    AlbumId? album,
+  });
+
   /// Close the database and stop the audio worker off the Dart isolate.
   Future<void> close();
 
@@ -153,6 +168,52 @@ class AlbumId {
           artist == other.artist &&
           year == other.year &&
           compilation == other.compilation;
+}
+
+/// A metadata field that the phone can group its local tracks by.
+enum BrowseFacet { artist, genre, composer }
+
+/// The tags inherited from the preceding Music menus. `None` leaves a tag unfiltered.
+class BrowseFilter {
+  final String? artist;
+  final String? genre;
+  final String? composer;
+
+  const BrowseFilter({this.artist, this.genre, this.composer});
+
+  static Future<BrowseFilter> default_() =>
+      RustLib.instance.api.crateApiDeviceBrowseFilterDefault();
+
+  @override
+  int get hashCode => artist.hashCode ^ genre.hashCode ^ composer.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BrowseFilter &&
+          runtimeType == other.runtimeType &&
+          artist == other.artist &&
+          genre == other.genre &&
+          composer == other.composer;
+}
+
+/// One value in a metadata group, and the number of matching tracks.
+class BrowseGroup {
+  final String name;
+  final int trackCount;
+
+  const BrowseGroup({required this.name, required this.trackCount});
+
+  @override
+  int get hashCode => name.hashCode ^ trackCount.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BrowseGroup &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          trackCount == other.trackCount;
 }
 
 /// Album metadata and the identity accepted by `album_tracks`.

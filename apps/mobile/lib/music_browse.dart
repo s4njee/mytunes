@@ -1,0 +1,172 @@
+import 'package:flutter/widgets.dart';
+
+import 'library_menu.dart';
+import 'src/rust/api/device.dart';
+import 'sync_screens.dart';
+import 'theme/tokens.g.dart';
+import 'track_list.dart';
+import 'wheel_list.dart';
+
+typedef BrowseLoader = Future<MusicBrowsePage> Function();
+
+class MusicBrowseRow {
+  const MusicBrowseRow(this.label, this.open, {this.count});
+
+  final String label;
+  final BrowseLoader open;
+  final int? count;
+}
+
+/// One level of the Music tree. Held on its own navigation entry so going
+/// back can reveal the same collection and the same selected row.
+class MusicBrowsePage {
+  const MusicBrowsePage.groups(this.title, this.rows) : tracks = null;
+  const MusicBrowsePage.songs(this.title, this.tracks) : rows = const [];
+
+  final String title;
+  final List<MusicBrowseRow> rows;
+  final List<DeviceTrack>? tracks;
+  int get count => tracks?.length ?? rows.length;
+}
+
+class MusicBrowser {
+  const MusicBrowser(this._library);
+
+  final DeviceLibrary _library;
+
+  Future<MusicBrowsePage> groups(
+    BrowseFacet facet, {
+    BrowseFilter filter = const BrowseFilter(),
+    String? title,
+  }) async {
+    final groups = await _library.browseGroups(facet: facet, filter: filter);
+    return MusicBrowsePage.groups(
+      title ??
+          switch (facet) {
+            BrowseFacet.artist => 'Artists',
+            BrowseFacet.genre => 'Genres',
+            BrowseFacet.composer => 'Composers',
+          },
+      [
+        for (final group in groups)
+          MusicBrowseRow(
+            group.name,
+            () => switch (facet) {
+              BrowseFacet.genre => groupsForGenre(group.name),
+              BrowseFacet.artist => albums(
+                group.name,
+                BrowseFilter(artist: group.name, genre: filter.genre),
+              ),
+              BrowseFacet.composer => albums(
+                group.name,
+                BrowseFilter(composer: group.name),
+              ),
+            },
+            count: group.trackCount,
+          ),
+      ],
+    );
+  }
+
+  Future<MusicBrowsePage> groupsForGenre(String genre) => groups(
+    BrowseFacet.artist,
+    filter: BrowseFilter(genre: genre),
+    title: genre,
+  );
+
+  Future<MusicBrowsePage> albums(String title, BrowseFilter filter) async {
+    final albums = await _library.browseAlbums(filter: filter);
+    return MusicBrowsePage.groups(title, [
+      MusicBrowseRow('All Songs', () => songs('All Songs', filter)),
+      for (final album in albums)
+        MusicBrowseRow(
+          album.id.title,
+          () => songs(album.id.title, filter, album: album.id),
+          count: album.trackCount,
+        ),
+    ]);
+  }
+
+  Future<MusicBrowsePage> songs(
+    String title,
+    BrowseFilter filter, {
+    AlbumId? album,
+  }) async => MusicBrowsePage.songs(
+    title,
+    await _library.browseSongs(filter: filter, album: album),
+  );
+
+  Future<MusicBrowsePage> playlists({
+    String? parent,
+    String title = 'Playlists',
+  }) async {
+    final playlists = await _library.playlists();
+    return MusicBrowsePage.groups(title, [
+      for (final playlist in playlists)
+        if (playlist.parentId == parent)
+          MusicBrowseRow(
+            playlist.name,
+            playlist.kind == 'folder'
+                ? () =>
+                      this.playlists(parent: playlist.id, title: playlist.name)
+                : () async => MusicBrowsePage.songs(
+                    playlist.name,
+                    await _library.playlistTracks(id: playlist.id),
+                  ),
+            count: playlist.kind == 'folder' ? null : playlist.trackCount,
+          ),
+    ]);
+  }
+}
+
+/// Reuses the wheel row treatments from Menu and Queue.
+class MusicBrowseList extends StatelessWidget {
+  const MusicBrowseList({
+    super.key,
+    required this.page,
+    required this.selection,
+    required this.onSelect,
+    required this.onActivate,
+  });
+
+  final MusicBrowsePage page;
+  final int selection;
+  final ValueChanged<int> onSelect;
+  final ValueChanged<int> onActivate;
+
+  @override
+  Widget build(BuildContext context) {
+    if (page.count == 0) {
+      return const PodMessage(
+        title: 'No items',
+        body: 'There is no music in this list yet.',
+      );
+    }
+    final tracks = page.tracks;
+    return WheelList(
+      count: page.count,
+      selection: selection,
+      rowHeight: tracks == null ? MtSize.menuRow : MtSize.queueRow,
+      topPadding: tracks == null ? 6 : 8,
+      itemBuilder: (context, index) => tracks == null
+          ? PodMenuRow(
+              label: page.rows[index].label,
+              detail: page.rows[index].count?.toString(),
+              total: page.count,
+              selected: selection == index,
+              enabled: true,
+              index: index,
+              onSelect: () => onSelect(index),
+              onActivate: () => onActivate(index),
+            )
+          : TrackRow(
+              track: tracks[index],
+              number: index + 1,
+              total: tracks.length,
+              selected: selection == index,
+              onSelect: () => onSelect(index),
+              onActivate: () => onActivate(index),
+            ),
+    );
+  }
+}

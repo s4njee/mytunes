@@ -7,15 +7,37 @@ import 'wheel_item_semantics.dart';
 import 'wheel_list.dart';
 
 enum LibraryMenuItem {
+  music('Music', PodScreen.music),
+  shuffleSongs('Shuffle Songs', PodScreen.nowPlaying),
   nowPlaying('Now Playing', PodScreen.nowPlaying),
+  playlists('Playlists', PodScreen.browse),
+  artists('Artists', PodScreen.browse),
   albums('Albums', PodScreen.albums),
   songs('Songs', PodScreen.songs),
+  genres('Genres', PodScreen.browse),
+  composers('Composers', PodScreen.browse),
   queue('Queue', PodScreen.queue),
   equalizer('Equalizer', PodScreen.equalizer),
+  settings('Settings', PodScreen.settings),
   sync('Sync', PodScreen.sync);
 
   /// The Menu without the Sync row (no computer paired yet).
-  static const unpaired = [nowPlaying, albums, songs, queue, equalizer];
+  static const unpaired = [
+    music,
+    shuffleSongs,
+    nowPlaying,
+    queue,
+    equalizer,
+    settings,
+  ];
+  static const musicItems = [
+    playlists,
+    artists,
+    albums,
+    songs,
+    genres,
+    composers,
+  ];
 
   const LibraryMenuItem(this.label, this.destination);
   final String label;
@@ -74,7 +96,11 @@ class LibraryMenu extends StatelessWidget {
               }?.toString(),
         total: items.length,
         selected: index == selection,
-        enabled: item != LibraryMenuItem.nowPlaying || hasPlayed,
+        enabled: switch (item) {
+          LibraryMenuItem.nowPlaying => hasPlayed,
+          LibraryMenuItem.shuffleSongs => (songs ?? 0) > 0,
+          _ => true,
+        },
         index: index,
         onSelect: () => onSelect(index),
         onActivate: () => onActivate(index),

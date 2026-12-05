@@ -28,13 +28,13 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('146 songs · 3 albums'), findsOneWidget);
-    expect(_wheel(tester).onCentre, isNull);
-    expect(tester.widget<Text>(find.text('Now Playing')).style?.color?.a, 0.35);
+    expect(find.text('Now Playing'), findsNothing);
+    expect(find.text('0'), findsOneWidget);
+    await _select(tester, 0); // Music.
     expect(find.text('146'), findsOneWidget);
     expect(find.text('3'), findsOneWidget);
-    expect(find.text('0'), findsOneWidget);
-    _wheel(tester).onStep!(1);
-    await tester.pump();
+    _navigation(tester).select(2); // Albums.
+    await tester.pumpAndSettle();
 
     final albums = find.text('Albums');
     final selected = find.ancestor(
@@ -75,7 +75,7 @@ void main() {
     }
   });
 
-  _libraryTest('wheel clamps at both ends and MENU resets the selection', (
+  _libraryTest('wheel clamps at both ends and MENU restores the selection', (
     tester,
   ) async {
     _portrait(tester);
@@ -88,13 +88,11 @@ void main() {
     }
     await tester.pumpAndSettle();
     expect(_navigation(tester).selection, 4);
-    await tester.tap(find.text('SELECT'));
-    await tester.pumpAndSettle();
+    await _select(tester, 3); // Equalizer, before playback.
     expect(find.text('EQUALIZER'), findsOneWidget);
-    await tester.tap(find.text('MENU'));
-    await tester.pumpAndSettle();
+    await _back(tester);
     expect(find.text('LIBRARY'), findsOneWidget);
-    expect(_navigation(tester).selection, 0);
+    expect(_navigation(tester).selection, 3);
   });
 
   _libraryTest('Songs pages through the library and plays the selected track', (
@@ -105,11 +103,7 @@ void main() {
     await tester.pumpWidget(MyTunesPod(library: Future.value(library)));
     await tester.pumpAndSettle();
 
-    _wheel(tester).onStep!(1);
-    _wheel(tester).onStep!(1);
-    await tester.pump();
-    await tester.tap(find.text('SELECT'));
-    await tester.pumpAndSettle();
+    await _enterMusic(tester, 3); // Songs.
     expect(find.text('SONGS'), findsOneWidget);
     expect(find.text('Song 1'), findsOneWidget);
     expect(library.pages.map((page) => page.offset), [0]);
@@ -126,13 +120,74 @@ void main() {
     expect(library.played, isTrue);
     expect(find.text('NOW PLAYING'), findsOneWidget);
 
-    await tester.tap(find.text('MENU'));
-    await tester.pumpAndSettle();
-    expect(tester.widget<Text>(find.text('Now Playing')).style?.color?.a, 1);
-    await tester.tap(find.text('SELECT'));
-    await tester.pumpAndSettle();
+    await _back(tester);
+    expect(find.text('SONGS'), findsOneWidget);
+    expect(_navigation(tester).selection, 75);
+    await _back(tester);
+    expect(_navigation(tester).selection, 3); // Songs in Music.
+    await _back(tester);
+    expect(find.text('Now Playing'), findsOneWidget);
+    await _select(tester, 2); // Now Playing.
     expect(find.text('NOW PLAYING'), findsOneWidget);
   });
+  _libraryTest('Genres drills into scoped artists, releases and tracks', (
+    tester,
+  ) async {
+    _portrait(tester);
+    final library = _LibraryStub(songCount: 3);
+    await tester.pumpWidget(MyTunesPod(library: Future.value(library)));
+    await tester.pumpAndSettle();
+
+    await _enterMusic(tester, 4); // Genres.
+    expect(find.text('Jazz'), findsOneWidget);
+    await _select(tester, 0);
+    expect(library.groupQueries.last, (BrowseFacet.artist, 'Jazz'));
+    expect(find.text('Test Artist'), findsOneWidget);
+    await _select(tester, 0);
+    expect(find.text('All Songs'), findsOneWidget);
+    expect(library.albumFilter?.artist, 'Test Artist');
+    expect(library.albumFilter?.genre, 'Jazz');
+    await _select(tester, 2); // Second release after All Songs.
+    expect(library.trackFilter?.artist, 'Test Artist');
+    expect(library.trackFilter?.genre, 'Jazz');
+    expect(library.trackAlbum?.title, 'Album 2');
+    expect(find.text('Song 1'), findsOneWidget);
+    await _select(tester, 1);
+    expect(library.loaded, ['0', '1', '2']);
+    expect(library.startIndex, 1);
+
+    await _back(tester); // Tracks.
+    expect(_navigation(tester).selection, 1);
+    await _back(tester); // Releases.
+    expect(_navigation(tester).selection, 2);
+    await _back(tester); // Jazz artists.
+    expect(find.text('Test Artist'), findsOneWidget);
+    await _back(tester); // Genres.
+    expect(find.text('Jazz'), findsOneWidget);
+    await _back(tester); // Music.
+    expect(_navigation(tester).selection, 4);
+  });
+
+  _libraryTest('Shuffle Songs queues the whole library and opens Now Playing', (
+    tester,
+  ) async {
+    _portrait(tester);
+    final library = _LibraryStub(songCount: 4);
+    await tester.pumpWidget(MyTunesPod(library: Future.value(library)));
+    await tester.pumpAndSettle();
+
+    await _select(tester, 1);
+    expect(library.loaded, unorderedEquals(['0', '1', '2', '3']));
+    expect(library.startIndex, 0);
+    expect(library.played, isTrue);
+    expect(_navigation(tester).screen, PodScreen.nowPlaying);
+    expect(library.shuffle, PlaybackShuffle.off);
+    await _back(tester);
+    await _enterMusic(tester, 2);
+    await _select(tester, 0);
+    expect(library.shuffle, PlaybackShuffle.albums);
+  });
+
   _libraryTest('Albums browses 500 tiles and reveals the wheel selection', (
     tester,
   ) async {
@@ -140,10 +195,7 @@ void main() {
     final library = _LibraryStub(songCount: 500, albumCount: 500);
     await tester.pumpWidget(MyTunesPod(library: Future.value(library)));
     await tester.pumpAndSettle();
-    _wheel(tester).onStep!(1);
-    await tester.pump();
-    await tester.tap(find.text('SELECT'));
-    await tester.pumpAndSettle();
+    await _enterMusic(tester, 2); // Albums.
 
     expect(find.byType(AlbumsGrid), findsOneWidget);
     expect(find.text('500 albums'), findsOneWidget);
@@ -173,10 +225,7 @@ void main() {
     final library = _LibraryStub(songCount: 3);
     await tester.pumpWidget(MyTunesPod(library: Future.value(library)));
     await tester.pumpAndSettle();
-    _wheel(tester).onStep!(1);
-    await tester.pump();
-    await tester.tap(find.text('SELECT'));
-    await tester.pumpAndSettle();
+    await _enterMusic(tester, 2); // Albums.
     _wheel(tester).onStep!(1);
     await tester.pump();
     await tester.tap(find.text('PLAY'));
@@ -197,10 +246,7 @@ void main() {
     final library = _LibraryStub(songCount: 3);
     await tester.pumpWidget(MyTunesPod(library: Future.value(library)));
     await tester.pumpAndSettle();
-    _wheel(tester).onStep!(1);
-    await tester.pump();
-    await tester.tap(find.text('SELECT'));
-    await tester.pumpAndSettle();
+    await _enterMusic(tester, 2); // Albums.
     await tester.tap(find.text('PLAY'));
     await tester.pumpAndSettle();
     expect(library.volume, 0.62);
@@ -252,23 +298,16 @@ void main() {
     final library = _LibraryStub(songCount: 3);
     await tester.pumpWidget(MyTunesPod(library: Future.value(library)));
     await tester.pumpAndSettle();
-    _wheel(tester).onStep!(1);
-    await tester.pump();
-    await tester.tap(find.text('SELECT'));
-    await tester.pumpAndSettle();
+    await _enterMusic(tester, 2); // Albums.
     await tester.tap(find.text('PLAY'));
     await tester.pumpAndSettle();
     library.emit(index: 1, position: 5000);
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('MENU'));
-    await tester.pumpAndSettle();
-    for (var index = 0; index < 3; index++) {
-      _wheel(tester).onStep!(1);
-    }
-    await tester.pump();
-    await tester.tap(find.text('SELECT'));
-    await tester.pumpAndSettle();
+    await _back(tester); // Album grid.
+    await _back(tester); // Music.
+    await _back(tester); // Root menu.
+    await _select(tester, 3);
     expect(find.text('QUEUE'), findsOneWidget);
     expect(find.text('2 tracks'), findsOneWidget);
     expect(_navigation(tester).selection, 1);
@@ -301,22 +340,15 @@ void main() {
     final library = _LibraryStub(songCount: 3);
     await tester.pumpWidget(MyTunesPod(library: Future.value(library)));
     await tester.pumpAndSettle();
-    _wheel(tester).onStep!(1);
-    await tester.pump();
-    await tester.tap(find.text('SELECT'));
-    await tester.pumpAndSettle();
+    await _enterMusic(tester, 2); // Albums.
     await tester.tap(find.text('PLAY'));
     await tester.pumpAndSettle();
     expect(library.gains, [3, 1, -2, 4, 2]);
     expect(library.shuffle, PlaybackShuffle.albums);
-    await tester.tap(find.text('MENU'));
-    await tester.pumpAndSettle();
-    for (var i = 0; i < 4; i++) {
-      _wheel(tester).onStep!(1);
-    }
-    await tester.pump();
-    await tester.tap(find.text('SELECT'));
-    await tester.pumpAndSettle();
+    await _back(tester); // Album grid.
+    await _back(tester); // Music.
+    await _back(tester); // Root menu.
+    await _select(tester, 4);
     expect(find.text('BAND 60'), findsOneWidget);
     for (var i = 0; i < 5; i++) {
       _wheel(tester).onStep!(1);
@@ -358,15 +390,13 @@ void main() {
     final library = _LibraryStub(songCount: 3);
     await tester.pumpWidget(MyTunesPod(library: Future.value(library)));
     await tester.pumpAndSettle();
-    _wheel(tester).onStep!(1);
-    await tester.pump();
-    await tester.tap(find.text('SELECT'));
-    await tester.pumpAndSettle();
+    await _enterMusic(tester, 2); // Albums.
     await tester.tap(find.text('PLAY'));
     await tester.pumpAndSettle();
+    final beforeEvent = library.settings[PodSession.storageKey];
     library.emit(index: 1, position: 18000);
-    await tester.pumpAndSettle();
-    expect(library.settings[PodSession.storageKey], isNull);
+    await tester.pump();
+    expect(library.settings[PodSession.storageKey], beforeEvent);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
     await tester.pump();
     final saved = PodSession.decode(library.settings[PodSession.storageKey])!;
@@ -422,7 +452,8 @@ void main() {
     final library = _LibraryStub(songCount: 3, albumCount: 2);
     await tester.pumpWidget(MyTunesPod(library: Future.value(library)));
     await tester.pumpAndSettle();
-    final albumEntry = find.bySemanticsLabel('Albums, 2, 2 of 5');
+    await _select(tester, 0); // Music.
+    final albumEntry = find.bySemanticsLabel('Albums, 2, 3 of 6');
     var node = tester.getSemantics(albumEntry);
     expect(
       find.byWidgetPredicate(
@@ -437,7 +468,7 @@ void main() {
       SemanticsAction.didGainAccessibilityFocus,
     );
     await tester.pumpAndSettle();
-    expect(_navigation(tester).selection, 1);
+    expect(_navigation(tester).selection, 2);
     node = tester.getSemantics(albumEntry);
     node.owner!.performAction(node.id, SemanticsAction.tap);
     await tester.pumpAndSettle();
@@ -493,6 +524,23 @@ ClickWheel _wheel(WidgetTester tester) =>
 PodNavigationState _navigation(WidgetTester tester) =>
     tester.state(find.byType(PodNavigation));
 
+Future<void> _select(WidgetTester tester, int selection) async {
+  _navigation(tester).select(selection);
+  await tester.pumpAndSettle();
+  _wheel(tester).onCentre!();
+  await tester.pumpAndSettle();
+}
+
+Future<void> _enterMusic(WidgetTester tester, int selection) async {
+  await _select(tester, 0);
+  await _select(tester, selection);
+}
+
+Future<void> _back(WidgetTester tester) async {
+  _wheel(tester).onMenu!();
+  await tester.pumpAndSettle();
+}
+
 class _LibraryStub implements DeviceLibrary {
   _LibraryStub({required this.songCount, this.albumCount = 3});
 
@@ -513,6 +561,10 @@ class _LibraryStub implements DeviceLibrary {
   double? volume;
   int? startIndex;
   AlbumId? playedAlbum;
+  final groupQueries = <(BrowseFacet, String?)>[];
+  BrowseFilter? albumFilter;
+  BrowseFilter? trackFilter;
+  AlbumId? trackAlbum;
   List<String> loaded = [];
   bool played = false;
 
@@ -543,6 +595,36 @@ class _LibraryStub implements DeviceLibrary {
           artworkId: index == 0 ? 'cover-0' : null,
         ),
     ];
+  }
+
+  @override
+  Future<List<BrowseGroup>> browseGroups({
+    required BrowseFacet facet,
+    required BrowseFilter filter,
+  }) async {
+    groupQueries.add((facet, filter.genre));
+    return [
+      BrowseGroup(
+        name: facet == BrowseFacet.genre ? 'Jazz' : 'Test Artist',
+        trackCount: songCount,
+      ),
+    ];
+  }
+
+  @override
+  Future<List<DeviceAlbum>> browseAlbums({required BrowseFilter filter}) {
+    albumFilter = filter;
+    return albums(page: const LibraryPage(offset: 0, limit: 2));
+  }
+
+  @override
+  Future<List<DeviceTrack>> browseSongs({
+    required BrowseFilter filter,
+    AlbumId? album,
+  }) {
+    trackFilter = filter;
+    trackAlbum = album;
+    return songs(page: LibraryPage(offset: 0, limit: songCount));
   }
 
   @override

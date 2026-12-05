@@ -279,9 +279,9 @@ void main() {
         .widgetList<PodMenuRow>(find.byType(PodMenuRow))
         .singleWhere((row) => row.selected)
         .label;
-    expect(selected(), 'Now Playing');
+    expect(selected(), 'Music');
     await turn(tester, 2);
-    expect(selected(), 'Songs');
+    expect(selected(), 'Queue');
   });
 
   testWidgets('a foreground phone follows a desktop request once', (

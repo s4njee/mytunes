@@ -10,6 +10,7 @@ class PodSession {
   const PodSession({
     this.trackIds = const [],
     this.queueIndex = 0,
+    this.queueUsesFixedOrder = false,
     this.positionMs = 0,
     this.volumePercent = 62,
     this.screen = PodScreen.menu,
@@ -25,6 +26,7 @@ class PodSession {
 
   final List<String> trackIds;
   final int queueIndex;
+  final bool queueUsesFixedOrder;
   final int positionMs;
   final int volumePercent;
   final PodScreen screen;
@@ -43,6 +45,7 @@ class PodSession {
     return PodSession(
       trackIds: ids is List ? ids.whereType<String>().toList() : const [],
       queueIndex: _readInt(data, 'queueIndex'),
+      queueUsesFixedOrder: data['queueUsesFixedOrder'] == true,
       positionMs: _readInt(data, 'positionMs'),
       volumePercent: _readInt(
         data,
@@ -82,6 +85,7 @@ class PodSession {
   String encode() => jsonEncode({
     'queue': trackIds,
     'queueIndex': queueIndex,
+    'queueUsesFixedOrder': queueUsesFixedOrder,
     'positionMs': positionMs,
     'volumePercent': volumePercent,
     'screen': screen.name,

@@ -31,6 +31,9 @@ class EqualizerSettings {
   final bool volumeLimited;
   final bool shuffleAlbums;
 
+  PlaybackShuffle get shuffleMode =>
+      shuffleAlbums ? PlaybackShuffle.albums : PlaybackShuffle.off;
+
   factory EqualizerSettings.decode(String? json) =>
       EqualizerSettings.fromJson(json == null ? null : jsonDecode(json));
 
@@ -90,6 +93,7 @@ class EqualizerSettings {
   Future<void> apply(
     DeviceLibrary library, {
     EqualizerSettings? previous,
+    bool applyShuffle = true,
   }) async {
     if (!listEquals(gains, previous?.gains)) await library.setEq(gains: gains);
     if (gapless != previous?.gapless ||
@@ -100,10 +104,8 @@ class EqualizerSettings {
         volumeLimit: volumeLimited ? _volumeCap : 1,
       );
     }
-    if (shuffleAlbums != previous?.shuffleAlbums) {
-      await library.setShuffle(
-        mode: shuffleAlbums ? PlaybackShuffle.albums : PlaybackShuffle.off,
-      );
+    if (applyShuffle && shuffleAlbums != previous?.shuffleAlbums) {
+      await library.setShuffle(mode: shuffleMode);
     }
   }
 }

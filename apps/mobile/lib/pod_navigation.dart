@@ -5,7 +5,19 @@ import 'package:flutter/widgets.dart';
 
 import 'pod_shell.dart';
 
-enum PodScreen { menu, nowPlaying, albums, songs, queue, equalizer, pair, sync }
+enum PodScreen {
+  menu,
+  music,
+  browse,
+  settings,
+  nowPlaying,
+  albums,
+  songs,
+  queue,
+  equalizer,
+  pair,
+  sync,
+}
 
 /// Screen history inside the wheel surface, independent of Flutter routes.
 class PodNavigation extends StatefulWidget {
@@ -49,24 +61,42 @@ class PodNavigationState extends State<PodNavigation>
 
   PodScreen get screen => _screens.last.id;
   int get selection => _screens.last.selection;
+  Object? get payload => _screens.last.payload;
+  Object get entryKey => _screens.last;
   bool get transitioning => _progress.isAnimating;
+
+  /// Read the content of this specific panel, including during a slide out.
+  static Object? payloadOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_PanelEntry>()?.entry.payload;
+
+  static Object? entryKeyOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_PanelEntry>()?.entry;
 
   void select(int index) {
     if (selection != index) setState(() => _screens.last.selection = index);
   }
 
-  void push(PodScreen destination, {int selection = 0}) {
-    if (destination == screen ||
+  void push(PodScreen destination, {int selection = 0, Object? payload}) {
+    if ((destination == screen && identical(payload, this.payload)) ||
         destination == PodScreen.menu ||
         _progress.isAnimating) {
       return;
     }
     final previous = _screens.last;
-    _screens.add(_Screen(destination, selection));
+    _screens.add(_Screen(destination, selection, payload));
     _slideFrom(previous, direction: 1);
     widget.onScreenChanged?.call(screen);
   }
 
+  /// MENU goes back one level without resetting the parent's wheel selection.
+  void pop() {
+    if (_screens.length == 1) return;
+    final previous = _screens.removeLast();
+    _slideFrom(previous, direction: -1);
+    widget.onScreenChanged?.call(screen);
+  }
+
+  /// Finish an explicit flow, such as Wi-Fi sync, at the root Menu.
   void menu() {
     if (_screens.length == 1) return;
     final previous = _screens.last;
@@ -110,9 +140,12 @@ class PodNavigationState extends State<PodNavigation>
                       end: Offset(to, 0),
                     ).chain(CurveTween(curve: Curves.easeOut)),
                   ),
-            child: Builder(
-              builder: (context) =>
-                  widget.display(context, entry.id, entry.selection),
+            child: _PanelEntry(
+              entry: entry,
+              child: Builder(
+                builder: (context) =>
+                    widget.display(context, entry.id, entry.selection),
+              ),
             ),
           ),
         ),
@@ -132,7 +165,13 @@ class PodNavigationState extends State<PodNavigation>
     return PopScope<void>(
       canPop: false,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && defaultTargetPlatform == TargetPlatform.android) menu();
+        if (!didPop && defaultTargetPlatform == TargetPlatform.android) {
+          if (screen == PodScreen.pair || screen == PodScreen.sync) {
+            menu();
+          } else {
+            pop();
+          }
+        }
       },
       child: PodShell(
         display: ClipRect(
@@ -157,10 +196,20 @@ class PodNavigationState extends State<PodNavigation>
 }
 
 class _Screen {
-  _Screen(this.id, this.selection);
+  _Screen(this.id, this.selection, [this.payload]);
 
   final PodScreen id;
+  final Object? payload;
   int selection;
+}
+
+class _PanelEntry extends InheritedWidget {
+  const _PanelEntry({required this.entry, required super.child});
+
+  final _Screen entry;
+
+  @override
+  bool updateShouldNotify(_PanelEntry oldWidget) => entry != oldWidget.entry;
 }
 
 class _Departure {

@@ -629,6 +629,7 @@ _Run checklist and evidence: [M4 physical Wi-Fi exit run](docs/measurements/m4-w
   - AC2: MENU pops one level and restores the parent's selection (ADR per E5.S4 AC2).
   - AC3: Long lists show an **alphabet jump overlay** when the wheel is spun fast (> 6 steps within 250 ms): a large letter centred on the display. The selection jumps by first-letter groups until the spin slows. 🎨 design-gate.
   - AC4: "Shuffle Songs" shuffles the whole library and goes to Now Playing.
+  - _Progress 2026-12-05: The Music tree browses the phone's real library, including synced playlist folders and scoped genre → artist → release drilldowns. MENU restores the parent selection (ADR-0044). Shuffle Songs queues the whole library in shuffled song order without changing the saved shuffle preference. Native scope tests and mobile wheel tests pass. The generic-list design review, alphabet jump and its design review are still open._
 - [ ] **E10.S2 Shuffle & repeat.** As a listener, I want shuffle and repeat settings so that I can listen my way.
   - AC1: Settings ▸ Shuffle: Off / Songs / Albums. Settings ▸ Repeat: Off / One / All. These map to E4.S4 modes 🧪.
   - AC2: The Now Playing header metadata shows a small mono indicator (`SHUF` / `RPT1` / `RPT`) when active 🎨 design-gate.

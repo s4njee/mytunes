@@ -93,6 +93,33 @@ pub struct DeviceArtist {
     pub track_count: u32,
 }
 
+/// A metadata field that the phone can group its local tracks by.
+pub enum BrowseFacet {
+    Artist,
+    Genre,
+    Composer,
+}
+
+/// One value in a metadata group, and the number of matching tracks.
+pub struct BrowseGroup {
+    pub name: String,
+    pub track_count: u32,
+}
+
+/// The tags inherited from the preceding Music menus. `None` leaves a tag unfiltered.
+#[derive(Default)]
+pub struct BrowseFilter {
+    pub artist: Option<String>,
+    pub genre: Option<String>,
+    pub composer: Option<String>,
+}
+
+const BROWSE_FILTER: &str = "(?1 IS NULL OR t.artist = ?1)
+    AND (?2 IS NULL OR t.genre = ?2) AND (?3 IS NULL OR t.composer = ?3)";
+const SONG_ORDER: &str = "t.sort_key IS NULL, t.sort_key, t.title COLLATE mytunes_unicode_v1, t.id";
+const ALBUM_TRACK_ORDER: &str = "coalesce(nullif(t.disc_no, 0), 1), t.track_no IS NULL,
+    t.track_no, t.title COLLATE mytunes_unicode_v1, t.id";
+
 /// Display metadata for a locally stored track. Playback takes the ID.
 pub struct DeviceTrack {
     pub id: String,
@@ -220,14 +247,85 @@ impl DeviceLibrary {
         )
     }
 
+    /// List the tagged groups inside the current Music menu, with track counts.
+    pub fn browse_groups(
+        &self,
+        facet: BrowseFacet,
+        filter: BrowseFilter,
+    ) -> Result<Vec<BrowseGroup>> {
+        let (column, sort) = match facet {
+            BrowseFacet::Artist => ("t.artist", "mytunes_artist_v1(t.artist)"),
+            BrowseFacet::Genre => ("t.genre", "t.genre"),
+            BrowseFacet::Composer => ("t.composer", "t.composer"),
+        };
+        self.rows(
+            &format!(
+                "SELECT {column}, count(*) FROM tracks t
+                 WHERE {BROWSE_FILTER} AND trim({column}) <> ''
+                 GROUP BY {column} ORDER BY {sort} COLLATE mytunes_unicode_v1, {column}"
+            ),
+            params![filter.artist, filter.genre, filter.composer],
+            |row| {
+                Ok(BrowseGroup {
+                    name: row.get(0)?,
+                    track_count: row.get(1)?,
+                })
+            },
+        )
+    }
+
+    /// List albums within the selected artist, genre or composer, retaining release identity.
+    pub fn browse_albums(&self, filter: BrowseFilter) -> Result<Vec<DeviceAlbum>> {
+        self.rows(
+            &format!(
+                "SELECT t.album, ({ALBUM_ARTIST}) AS group_artist, t.year, t.compilation,
+                        count(*), min(t.artwork_id) FROM tracks t
+                 WHERE {BROWSE_FILTER} AND trim(t.album) <> ''
+                 GROUP BY t.album, group_artist, t.year, t.compilation
+                 ORDER BY t.album COLLATE mytunes_unicode_v1, group_artist COLLATE mytunes_unicode_v1,
+                          t.year, t.compilation, t.album, group_artist"
+            ),
+            params![filter.artist, filter.genre, filter.composer],
+            |row| {
+                Ok(DeviceAlbum {
+                    id: AlbumId {
+                        title: row.get(0)?, artist: row.get(1)?, year: row.get(2)?, compilation: row.get(3)?,
+                    },
+                    track_count: row.get(4)?,
+                    artwork_id: row.get(5)?,
+                })
+            },
+        )
+    }
+
+    /// Read a scoped playback list, in song order or in disc/track order for one album.
+    pub fn browse_songs(
+        &self,
+        filter: BrowseFilter,
+        album: Option<AlbumId>,
+    ) -> Result<Vec<DeviceTrack>> {
+        match album {
+            None => self.rows(
+                &format!("SELECT {TRACK_FIELDS} FROM tracks t WHERE {BROWSE_FILTER} ORDER BY {SONG_ORDER}"),
+                params![filter.artist, filter.genre, filter.composer],
+                read_track,
+            ),
+            Some(album) => self.rows(
+                &format!("SELECT {TRACK_FIELDS} FROM tracks t WHERE {BROWSE_FILTER}
+                           AND t.album = ?4 AND ({ALBUM_ARTIST}) IS ?5 AND t.year IS ?6
+                           AND t.compilation = ?7 ORDER BY {ALBUM_TRACK_ORDER}"),
+                params![filter.artist, filter.genre, filter.composer, album.title, album.artist, album.year, album.compilation],
+                read_track,
+            ),
+        }
+    }
+
     /// Return a page of songs using the synced sort keys when present.
     pub fn songs(&self, page: LibraryPage) -> Result<Vec<DeviceTrack>> {
         page.validate()?;
         self.rows(
             &format!(
-                "SELECT {TRACK_FIELDS} FROM tracks t
-                      ORDER BY t.sort_key IS NULL, t.sort_key,
-                               t.title COLLATE mytunes_unicode_v1, t.id LIMIT ?1 OFFSET ?2"
+                "SELECT {TRACK_FIELDS} FROM tracks t ORDER BY {SONG_ORDER} LIMIT ?1 OFFSET ?2"
             ),
             params![page.limit, page.offset],
             read_track,
@@ -505,6 +603,64 @@ mod tests {
             library
                 .artwork_path("../cover".into(), ThumbnailSize::Small)?
                 .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn music_filters_keep_genre_artist_and_album_release_scoped() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let library = open_device_db(dir.path().join("device.sqlite").display().to_string())?;
+        library.connection()?.execute_batch(
+            "INSERT INTO tracks (id, rel_path, artist, album, genre, composer, year, disc_no, track_no) VALUES
+                 ('a', 'music/a.wav', 'Élodie', 'Same Title', 'Jazz', 'Jo', 2020, 2, 1),
+                 ('b', 'music/b.wav', 'Élodie', 'Same Title', 'Jazz', 'Jo', 2020, 1, 2),
+                 ('c', 'music/c.wav', 'Élodie', 'Same Title', 'Jazz', 'Na', 2021, 1, 1),
+                 ('d', 'music/d.wav', 'Élodie', 'Same Title', 'Folk', 'Na', 2020, 1, 1),
+                 ('e', 'music/e.wav', 'The Grove', '', 'Folk', '   ', NULL, NULL, NULL);",
+        )?;
+        let jazz = || BrowseFilter {
+            genre: Some("Jazz".into()),
+            ..Default::default()
+        };
+        let artist = || BrowseFilter {
+            artist: Some("Élodie".into()),
+            ..jazz()
+        };
+        let groups = library.browse_groups(BrowseFacet::Artist, jazz())?;
+        assert_eq!(groups.len(), 1);
+        assert_eq!(
+            (groups[0].name.as_str(), groups[0].track_count),
+            ("Élodie", 3)
+        );
+        let composers = library.browse_groups(BrowseFacet::Composer, BrowseFilter::default())?;
+        assert!(
+            composers
+                .iter()
+                .map(|group| group.name.as_str())
+                .eq(["Jo", "Na"])
+        );
+        let albums = library.browse_albums(artist())?;
+        assert!(
+            albums
+                .iter()
+                .map(|album| (album.id.year, album.track_count))
+                .eq([(Some(2020), 2), (Some(2021), 1)])
+        );
+        let album = albums.into_iter().next().context("missing 2020 release")?;
+        let tracks = library.browse_songs(artist(), Some(album.id))?;
+        assert!(tracks.iter().map(|track| track.id.as_str()).eq(["b", "a"]));
+        assert_eq!(library.browse_songs(artist(), None)?.len(), 3);
+        assert!(
+            library
+                .browse_songs(
+                    BrowseFilter {
+                        genre: Some("' OR 1=1 --".into()),
+                        ..Default::default()
+                    },
+                    None
+                )?
+                .is_empty()
         );
         Ok(())
     }

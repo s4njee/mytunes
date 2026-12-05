@@ -182,7 +182,7 @@ void main() {
     expect(steps, [1, 1]);
   });
 
-  testWidgets('the app wheel MENU returns the navigation stack to root', (
+  testWidgets('the app wheel MENU returns to the parent selection', (
     tester,
   ) async {
     await tester.pumpWidget(const MyTunesPod());
@@ -196,7 +196,7 @@ void main() {
     await tester.tap(find.text('MENU'));
     await tester.pumpAndSettle();
     expect(navigation.screen, PodScreen.menu);
-    expect(navigation.selection, 0);
+    expect(navigation.selection, 3);
     expect(find.text('SELECT'), findsOneWidget);
   });
 }
