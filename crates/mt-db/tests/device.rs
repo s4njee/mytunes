@@ -17,6 +17,7 @@ fn device_migration_creates_the_local_library_and_groups_compilations() {
         "playlist_items",
         "playlists",
         "state",
+        "sync_playlist_ids",
         "sync_staged_tracks",
         "tracks",
     ];
@@ -232,6 +233,80 @@ fn acknowledgments_preserve_events_and_track_removal_keeps_pending_history() {
 }
 
 #[test]
+fn upgrading_a_v2_phone_starts_retention_without_dropping_receipts_or_pending_events() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("device.sqlite");
+    let old = Connection::open(&path).unwrap();
+    old.execute_batch(include_str!("../migrations/device/V1.sql"))
+        .unwrap();
+    old.execute_batch(include_str!("../migrations/device/V2.sql"))
+        .unwrap();
+    old.pragma_update(None, "application_id", i32::from_be_bytes(*b"MTDV"))
+        .unwrap();
+    old.pragma_update(None, "user_version", 2).unwrap();
+    for id in [Uuid::from_u128(1), Uuid::from_u128(2)] {
+        old.execute(
+            "INSERT INTO events (event_id, ts, kind, payload) VALUES (?1, 1, 'play', '{}')",
+            [id],
+        )
+        .unwrap();
+    }
+    old.execute(
+        "UPDATE events SET acked = 1 WHERE event_id = ?1",
+        [Uuid::from_u128(1)],
+    )
+    .unwrap();
+    drop(old);
+
+    let db = open_device(&path).unwrap();
+    let store = DeviceStore::new(&db);
+    assert_eq!(store.prune_events().unwrap(), 0);
+    assert_eq!(store.pending_events(10).unwrap().len(), 1);
+    let receipts: i64 = db
+        .query_row(
+            "SELECT count(*) FROM events WHERE acked = 1 AND acknowledged_at IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(receipts, 1);
+}
+
+#[test]
+fn pruning_only_removes_receipts_acknowledged_for_thirty_days() {
+    let dir = tempdir().unwrap();
+    let db = open_device(dir.path().join("device.sqlite")).unwrap();
+    let store = DeviceStore::new(&db);
+    for id in 1..=3 {
+        store
+            .append_event(&event(id, 1, DeviceEventKind::Play))
+            .unwrap();
+    }
+    db.execute(
+        "UPDATE events SET acked = 1,
+            acknowledged_at = CAST(unixepoch('subsec') * 1000 AS INTEGER) - 2678400000
+         WHERE event_id = ?1",
+        [Uuid::from_u128(1)],
+    )
+    .unwrap();
+    store.acknowledge_events(&[Uuid::from_u128(2)]).unwrap();
+    assert_eq!(store.prune_events().unwrap(), 1);
+    assert_eq!(store.prune_events().unwrap(), 0);
+    assert_eq!(
+        store.pending_events(10).unwrap(),
+        [event(3, 1, DeviceEventKind::Play)]
+    );
+    let fresh_count: i64 = db
+        .query_row(
+            "SELECT count(*) FROM events WHERE event_id = ?1",
+            [Uuid::from_u128(2)],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(fresh_count, 1);
+}
+
+#[test]
 fn event_payload_and_ack_history_are_immutable_even_through_raw_sql() {
     let dir = tempdir().unwrap();
     let path = dir.path().join("device.sqlite");
@@ -253,6 +328,7 @@ fn event_payload_and_ack_history_are_immutable_even_through_raw_sql() {
         "UPDATE events SET kind = 'skip' WHERE event_id = ?1",
         "UPDATE events SET payload = '{\"changed\":true}' WHERE event_id = ?1",
         "UPDATE events SET acked = 0 WHERE event_id = ?1",
+        "UPDATE events SET acknowledged_at = 0 WHERE event_id = ?1",
         "UPDATE events SET event_id = zeroblob(16) WHERE event_id = ?1",
         "DELETE FROM events WHERE event_id = ?1",
         "INSERT OR REPLACE INTO events (event_id, ts, kind, payload) VALUES (?1, 99, 'skip', '{}')",

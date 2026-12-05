@@ -1,4 +1,5 @@
-import { createSignal, For, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import type {
   BrowserOption,
   ImportSettings,
@@ -23,7 +24,13 @@ export type { Track } from "./VirtualTable";
 
 export interface SourceGroup {
   label: string;
-  sources: readonly { name: string; icon: IconName; eject?: boolean }[];
+  sources: readonly {
+    id?: string;
+    name: string;
+    icon: IconName;
+    eject?: boolean;
+    online?: boolean;
+  }[];
   /** An optional command shown after the group's sources, such as "Pair a Phone…". */
   action?: { label: string; icon: IconName; run: () => void };
 }
@@ -33,7 +40,10 @@ export type Theme = "light" | "dark";
 interface WindowProps extends TrackTableProps {
   artworkTrack?: Track;
   sources: readonly SourceGroup[];
+  onDisconnectDevice?: (id: string) => void;
   activeSource: string;
+  /** Replaces the browser and track list, for example a phone's sync view. */
+  content?: () => JSX.Element;
   facets: readonly Facet[];
   playing: boolean;
   position: number;
@@ -48,6 +58,7 @@ interface WindowProps extends TrackTableProps {
   importSettings?: ImportSettings;
   syncStatus?: SyncStatus_Serialize;
   onSyncEnabled?: (enabled: boolean) => void;
+  onSyncFixedPort?: (port: number | null) => void;
   devices?: readonly PairedDevice_Serialize[];
   onForgetDevice?: (id: string) => void;
   preferenceBusy?: boolean;
@@ -246,21 +257,33 @@ function SourceList(props: WindowProps) {
               <ul>
                 <For each={group.sources}>
                   {(source) => (
-                    <li class="source-item">
+                    <li class={source.eject ? "source-item source-device" : "source-item"}>
                       <button
                         type="button"
                         class="source-button"
-                        aria-current={props.activeSource === source.name ? "true" : undefined}
-                        onClick={() => props.onSource?.(source.name)}
+                        aria-current={
+                          props.activeSource === (source.id ?? source.name) ? "true" : undefined
+                        }
+                        onClick={() => props.onSource?.(source.id ?? source.name)}
                       >
-                        <Icon name={source.icon} /> <span>{source.name}</span>
+                        <Icon name={source.icon} /> <span class="source-name">{source.name}</span>
                       </button>
                       <Show when={source.eject}>
+                        <span
+                          class={
+                            source.online ? "device-presence device-online" : "device-presence"
+                          }
+                          aria-label={`${source.name}: ${source.online ? "Online" : "Offline"}`}
+                          role="img"
+                          title={source.online ? "Online" : "Offline"}
+                        />
                         <button
                           type="button"
                           class="eject-button"
-                          aria-label="Eject device"
-                          disabled
+                          aria-label={`Disconnect ${source.name}`}
+                          title="Disconnect"
+                          disabled={!source.online || !props.onDisconnectDevice}
+                          onClick={() => props.onDisconnectDevice?.(source.id ?? source.name)}
                         >
                           <Icon name="eject" />
                         </button>
@@ -448,6 +471,11 @@ function StatusBar(props: WindowProps) {
                 />
                 Allow Wi-Fi sync
               </label>
+              <Show when={props.onSyncFixedPort}>
+                {(save) => (
+                  <SyncPortField status={props.syncStatus} onSave={(port) => save()(port)} />
+                )}
+              </Show>
               <p class="sync-state" aria-live="polite">
                 {syncStateText(props.syncStatus)}
               </p>
@@ -457,6 +485,50 @@ function StatusBar(props: WindowProps) {
         </div>
       </details>
     </footer>
+  );
+}
+
+function SyncPortField(props: {
+  status?: SyncStatus_Serialize;
+  onSave: (port: number | null) => void;
+}) {
+  const [draft, setDraft] = createSignal<string>();
+  const configured = () => props.status?.fixed_port ?? null;
+  const value = () => draft() ?? configured()?.toString() ?? "";
+  const port = () => (value() === "" ? null : Number(value()));
+  const valid = () =>
+    value() === "" ||
+    (/^\d{1,5}$/.test(value()) && Number(value()) >= 1 && Number(value()) <= 65535);
+  return (
+    <>
+      <div class="sync-port-setting">
+        <label>
+          Wi-Fi sync port
+          <input
+            type="text"
+            inputmode="numeric"
+            placeholder="Automatic"
+            value={value()}
+            disabled={!props.status}
+            aria-invalid={valid() ? "false" : "true"}
+            onInput={(event) => setDraft(event.currentTarget.value)}
+          />
+        </label>
+        <button
+          type="button"
+          disabled={!props.status || !valid() || port() === configured()}
+          onClick={() => {
+            props.onSave(port());
+            setDraft(undefined);
+          }}
+        >
+          Apply port
+        </button>
+      </div>
+      <p class="sync-state">
+        Leave blank for automatic. Applying a new port interrupts active syncs.
+      </p>
+    </>
   );
 }
 
@@ -510,6 +582,7 @@ function PairedDevices(props: {
 
 function syncStateText(status: SyncStatus_Serialize | undefined): string {
   if (!status) return "";
+  if (status.running && status.error) return status.error;
   if (status.running) return `Paired phones can sync over Wi-Fi (port ${status.port}).`;
   if (status.enabled && status.error) return `Wi-Fi sync could not start: ${status.error}`;
   return "Paired phones can't sync while this is off.";
@@ -517,6 +590,14 @@ function syncStateText(status: SyncStatus_Serialize | undefined): string {
 
 /** Desktop layout shared by the fixture preview and the connected library. */
 export function LibraryWindow(props: WindowProps) {
+  // The aria label, fallback condition and body all read the same child. A
+  // JSX-valued prop here created multiple off-DOM elements.
+  const content = createMemo(() => props.content?.());
+  const activeLabel = () =>
+    props.sources
+      .flatMap((group) => group.sources)
+      .find((source) => (source.id ?? source.name) === props.activeSource)?.name ??
+    props.activeSource;
   return (
     <div
       class="library-window"
@@ -528,15 +609,25 @@ export function LibraryWindow(props: WindowProps) {
       <Toolbar {...props} />
       <div class="library-body">
         <SourceList {...props} />
-        <main class="library-content" aria-label="Music library">
-          <Show when={props.showBrowser}>
-            <ColumnBrowser
-              facets={props.facets}
-              onSelect={props.onFacet}
-              onResize={props.onBrowserResize}
-            />
+        <main class="library-content" aria-label={content() ? activeLabel() : "Music library"}>
+          <Show
+            keyed
+            when={content()}
+            fallback={
+              <>
+                <Show when={props.showBrowser}>
+                  <ColumnBrowser
+                    facets={props.facets}
+                    onSelect={props.onFacet}
+                    onResize={props.onBrowserResize}
+                  />
+                </Show>
+                <VirtualTable {...props} />
+              </>
+            }
+          >
+            {(rendered) => rendered}
           </Show>
-          <VirtualTable {...props} />
         </main>
       </div>
       <StatusBar {...props} />

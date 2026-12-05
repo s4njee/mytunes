@@ -344,6 +344,36 @@
   position: relative;
 }
 
+.source-device {
+  display: flex;
+  align-items: center;
+  gap: var(--mt-desktop-space-tight);
+}
+
+:where(.source-device) .source-button {
+  min-inline-size: 0;
+  flex: 1;
+}
+
+:where(.source-device) .source-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.device-presence {
+  inline-size: 0.48rem;
+  block-size: 0.48rem;
+  flex: none;
+  border-radius: 50%;
+  border: 1px solid var(--mt-desktop-secondary);
+}
+
+.device-online {
+  border-color: var(--mt-accent);
+  background: var(--mt-accent);
+}
+
 .source-button,
 .facet button {
   display: flex;
@@ -383,8 +413,6 @@
 .eject-button {
   display: grid;
   place-items: center;
-  position: absolute;
-  inset: 0 var(--mt-desktop-space-tight) 0 auto;
   padding: var(--mt-desktop-space-tight);
   border: 0;
   background: transparent;
@@ -838,6 +866,19 @@
   display: flex;
   align-items: center;
   gap: var(--mt-desktop-space-tight);
+}
+
+.sync-port-setting,
+.sync-port-setting label {
+  display: flex;
+  align-items: center;
+  gap: var(--mt-desktop-space-tight);
+  flex-wrap: wrap;
+}
+
+.sync-port-setting input {
+  inline-size: 7rem;
+  font: inherit;
 }
 
 .sync-state,

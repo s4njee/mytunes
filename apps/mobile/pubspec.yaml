@@ -42,6 +42,8 @@ dependencies:
   path_provider: ^2.1.6
   audio_service: ^0.18.19
   audio_session: ^0.2.4
+  mobile_scanner: ^7.5.0
+  flutter_secure_storage: ^11.2.0
 
 dev_dependencies:
   flutter_test:

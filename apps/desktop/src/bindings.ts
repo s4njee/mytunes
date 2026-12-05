@@ -49,21 +49,32 @@ export const commands = {
 	/**  Subscribe to library scan progress. */
 	subscribeScan: (channel: Channel<ScanUpdate>, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("subscribe_scan", { channel }, options)),
 	/**  Subscribe to device sync progress. */
-	subscribeSync: (channel: Channel<SyncProgress>, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("subscribe_sync", { channel }, options)),
+	subscribeSync: (channel: Channel<SyncProgress_Deserialize>, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("subscribe_sync", { channel }, options)),
 	/**  Reads the sync preference and server state. */
 	syncStatusGet: (options?: InvokeOptions) => typedError<SyncStatus_Serialize, AppError>(__TAURI_INVOKE("sync_status_get", undefined, options)),
 	/**  Saves the "Allow Wi-Fi sync" preference, then starts or stops the server. */
 	syncSetEnabled: (enabled: boolean, options?: InvokeOptions) => typedError<SyncStatus_Serialize, AppError>(__TAURI_INVOKE("sync_set_enabled", { enabled }, options)),
+	/**  Sets a fixed port or switches back to automatic selection. */
+	syncSetFixedPort: (port: number | null, options?: InvokeOptions) => typedError<SyncStatus_Serialize, AppError>(__TAURI_INVOKE("sync_set_fixed_port", { port }, options)),
 	/**
-	 *  Turns Wi-Fi sync on (pairing needs the server) and opens a five-minute
-	 *  pairing window. Returns `None` if the server couldn't start; the status
-	 *  from `sync_status_get` then explains why.
+	 *  Opens a five-minute pairing window without changing saved preferences.
+	 *  Returns `None` if the server couldn't start. The status explains why.
 	 */
 	syncPairBegin: (options?: InvokeOptions) => typedError<PairingSheet | null, AppError>(__TAURI_INVOKE("sync_pair_begin", undefined, options)),
-	/**  Closes the pairing window. */
+	/**  Closes the pairing window and stops a listener started for pairing only. */
 	syncPairCancel: (options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("sync_pair_cancel", undefined, options)),
 	/**  Lists paired phones. */
 	syncDevicesList: (options?: InvokeOptions) => typedError<PairedDevice_Serialize[], AppError>(__TAURI_INVOKE("sync_devices_list", undefined, options)),
+	/**  Reads the phone's saved preferences, available collections and estimate. */
+	syncDeviceMusicGet: (id: string, options?: InvokeOptions) => typedError<DeviceMusic_Serialize, AppError>(__TAURI_INVOKE("sync_device_music_get", { id }, options)),
+	/**  Saves device music preferences and returns the new capacity estimate. */
+	syncDeviceMusicSave: (id: string, settings: MusicSettings_Deserialize, options?: InvokeOptions) => typedError<MusicEstimate | null, AppError>(__TAURI_INVOKE("sync_device_music_save", { id, settings }, options)),
+	/**  Asks a foreground phone to start syncing. */
+	syncDeviceStart: (id: string, options?: InvokeOptions) => typedError<QueueSync, AppError>(__TAURI_INVOKE("sync_device_start", { id }, options)),
+	/**  Paired phones currently sending requests to this desktop. */
+	syncDevicesOnline: (options?: InvokeOptions) => typedError<string[], AppError>(__TAURI_INVOKE("sync_devices_online", undefined, options)),
+	/**  Ends an active sync without deleting the phone or its settings. */
+	syncDeviceDisconnect: (id: string, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("sync_device_disconnect", { id }, options)),
 	/**  Forgets a paired phone. Its next request is refused (E8.S3 AC4). */
 	syncDeviceForget: (id: string, options?: InvokeOptions) => typedError<boolean, AppError>(__TAURI_INVOKE("sync_device_forget", { id }, options)),
 };
@@ -137,6 +148,29 @@ export type ColumnPreference_Serialize = {
 	visible: boolean,
 };
 
+/**  Initial state for the Music tab. */
+export type DeviceMusic = DeviceMusic_Serialize | DeviceMusic_Deserialize;
+
+/**  Initial state for the Music tab. */
+export type DeviceMusic_Deserialize = {
+	/**  Saved preferences. */
+	settings: MusicSettings_Deserialize,
+	/**  Currently eligible choices. */
+	choices: MusicChoices,
+	/**  Estimate from the last device report, if available. */
+	estimate?: MusicEstimate | null,
+};
+
+/**  Initial state for the Music tab. */
+export type DeviceMusic_Serialize = {
+	/**  Saved preferences. */
+	settings: MusicSettings_Serialize,
+	/**  Currently eligible choices. */
+	choices: MusicChoices,
+	/**  Estimate from the last device report, if available. */
+	estimate: MusicEstimate | null,
+};
+
 /**  Notifies the UI when a paired device becomes reachable. */
 export type DeviceOnline = {
 	/**  Stable paired device identifier. */
@@ -176,6 +210,92 @@ export type LibraryChanged = {
 	revision: number,
 };
 
+/**  One checkable item in the desktop's Music tab. */
+export type MusicChoice = {
+	/**  Stable id used in the selection. */
+	id: string,
+	/**  Display label. */
+	label: string,
+};
+
+/**  Collections to choose from on the desktop. */
+export type MusicChoices = {
+	/**  Library playlists. */
+	playlists: MusicChoice[],
+	/**  Library artists. */
+	artists: MusicChoice[],
+	/**  Library albums. */
+	albums: MusicChoice[],
+	/**  Library genres. */
+	genres: MusicChoice[],
+};
+
+/**  Projected media bytes and extra space needed before transfer. */
+export type MusicEstimate = {
+	/**  Projected audio bytes after a successful sync. */
+	audio_bytes: number,
+	/**  Projected free bytes after copy and removals, floored at zero. */
+	free_bytes: number,
+	/**  Stable baseline: used space other than the phone's reported music. */
+	other_bytes: number,
+	/**  Extra bytes the transfer needs while the old library remains playable. */
+	extra_bytes: number,
+	/**  Track count for the projected library. */
+	tracks: number,
+};
+
+/**  How the desktop chooses tracks for this phone. */
+export type MusicMode =
+/**  Include the entire library, subject to the checked-songs filter. */
+"all" |
+/**  Include the union of the specified collections. */
+"selected" |
+/**  Reserved for M5. Leave the device's audio as it is. */
+"manual";
+
+/**  Per-device preferences. Collections are identifiers from the desktop. */
+export type MusicSettings = MusicSettings_Serialize | MusicSettings_Deserialize;
+
+/**  Per-device preferences. Collections are identifiers from the desktop. */
+export type MusicSettings_Deserialize = {
+	/**  Which library is used for sync. */
+	mode?: MusicMode,
+	/**  Selected playlists, by library id. */
+	playlists?: string[],
+	/**  Selected artist names. */
+	artists?: string[],
+	/**  Selected album identities (artist, title, year, and compilation). */
+	albums?: string[],
+	/**  Selected genre names. */
+	genres?: string[],
+	/**  Exclude tracks whose library checkbox is off. */
+	only_checked?: boolean,
+	/**  Use the phone's default reserve when no override is set. */
+	reserve_bytes?: number | null,
+	/**  Start syncing when this phone reconnects with the app in front. */
+	auto_sync?: boolean,
+};
+
+/**  Per-device preferences. Collections are identifiers from the desktop. */
+export type MusicSettings_Serialize = {
+	/**  Which library is used for sync. */
+	mode: MusicMode,
+	/**  Selected playlists, by library id. */
+	playlists: string[],
+	/**  Selected artist names. */
+	artists: string[],
+	/**  Selected album identities (artist, title, year, and compilation). */
+	albums: string[],
+	/**  Selected genre names. */
+	genres: string[],
+	/**  Exclude tracks whose library checkbox is off. */
+	only_checked: boolean,
+	/**  Use the phone's default reserve when no override is set. */
+	reserve_bytes: number | null,
+	/**  Start syncing when this phone reconnects with the app in front. */
+	auto_sync: boolean,
+};
+
 /**  Handle to an ordered snapshot retained in the backend. */
 export type OpenedView = {
 	/**  Opaque identifier used to page the sorted snapshot. */
@@ -205,6 +325,12 @@ export type PairedDevice_Deserialize = {
 	paired_at: number,
 	/**  When the last sync finished, ms since the Unix epoch. */
 	last_sync_at?: number | null,
+	/**  Device volume size at the most recent sync start. */
+	capacity_bytes?: number | null,
+	/**  Device volume free space at the most recent sync start. */
+	free_bytes?: number | null,
+	/**  Size of the local audio library at sync start, if reported. */
+	audio_bytes?: number | null,
 };
 
 /**  A phone paired with this library. */
@@ -221,6 +347,12 @@ export type PairedDevice_Serialize = {
 	paired_at: number,
 	/**  When the last sync finished, ms since the Unix epoch. */
 	last_sync_at: number | null,
+	/**  Device volume size at the most recent sync start. */
+	capacity_bytes: number | null,
+	/**  Device volume free space at the most recent sync start. */
+	free_bytes: number | null,
+	/**  Size of the local audio library at sync start, if reported. */
+	audio_bytes: number | null,
 };
 
 /**  What the pairing sheet shows. */
@@ -313,6 +445,19 @@ export type Pong = {
 	core_version: string,
 };
 
+/**  Result of asking a paired phone to sync. */
+export type QueueSync =
+/**  The foreground phone will pick up the request. */
+"queued" |
+/**  The phone is not connected. */
+"offline" |
+/**  A sync is in progress already. */
+"busy" |
+/**  The saved selection needs additional space. */
+"over_capacity" |
+/**  Manual music management is reserved for a later milestone. */
+"manual";
+
 /**  Result of removing tracks and optionally moving their files to Trash. */
 export type RemovalOutcome = {
 	/**  Files that could not be moved to Trash. */
@@ -359,15 +504,90 @@ export type SortDirection =
 /**  Highest or latest values first. */
 "descending";
 
-/**  Transfer progress reported by the sync service. */
-export type SyncProgress = {
-	/**  The device being synchronized. */
+/**
+ *  The running (or last) sync, as the desktop sync view shows it. It carries
+ *  the same figures as the phone's sync screen (ADR-0035).
+ */
+export type SyncProgress = SyncProgress_Serialize | SyncProgress_Deserialize;
+
+/**
+ *  The running (or last) sync, as the desktop sync view shows it. It carries
+ *  the same figures as the phone's sync screen (ADR-0035).
+ */
+export type SyncProgress_Deserialize = {
+	/**  The syncing phone's id. */
 	device_id: string,
-	/**  Bytes delivered during the session. */
-	bytes_sent: number,
-	/**  Bytes expected for the session. */
+	/**  Its name, as listed under Devices. */
+	device_name: string,
+	/**  Where the sync is. */
+	stage: SyncStage,
+	/**  Files fully sent. */
+	files_done: number,
+	/**  Files in the plan. */
+	files_total: number,
+	/**  Bytes sent so far. */
+	bytes_done: number,
+	/**  Bytes in the plan. */
 	bytes_total: number,
+	/**  Albums ready to play on the phone. */
+	albums_done: number,
+	/**  Albums in the plan. */
+	albums_total: number,
+	/**  Tracks the sync removes from the phone. */
+	removed: number,
+	/**  The track being sent. */
+	current_title?: string | null,
+	/**  Its artist. */
+	current_artist?: string | null,
+	/**  Last change, ms since the Unix epoch. */
+	updated_ms: number,
 };
+
+/**
+ *  The running (or last) sync, as the desktop sync view shows it. It carries
+ *  the same figures as the phone's sync screen (ADR-0035).
+ */
+export type SyncProgress_Serialize = {
+	/**  The syncing phone's id. */
+	device_id: string,
+	/**  Its name, as listed under Devices. */
+	device_name: string,
+	/**  Where the sync is. */
+	stage: SyncStage,
+	/**  Files fully sent. */
+	files_done: number,
+	/**  Files in the plan. */
+	files_total: number,
+	/**  Bytes sent so far. */
+	bytes_done: number,
+	/**  Bytes in the plan. */
+	bytes_total: number,
+	/**  Albums ready to play on the phone. */
+	albums_done: number,
+	/**  Albums in the plan. */
+	albums_total: number,
+	/**  Tracks the sync removes from the phone. */
+	removed: number,
+	/**  The track being sent. */
+	current_title: string | null,
+	/**  Its artist. */
+	current_artist: string | null,
+	/**  Last change, ms since the Unix epoch. */
+	updated_ms: number,
+};
+
+/**  Where a phone's sync is, for the sync view. */
+export type SyncStage =
+/**  The phone started a session; the plan isn't known yet. */
+"preparing" |
+/**  Files are being copied. */
+"copying" |
+/**  The phone finished the sync. */
+"complete" |
+/**  The desktop user disconnected the phone. */
+"disconnected" |
+/**  The phone stopped the sync without completing. */
+"stopped";
 
 /**  What the preferences panel shows about sync. */
 export type SyncStatus = SyncStatus_Serialize | SyncStatus_Deserialize;
@@ -380,7 +600,9 @@ export type SyncStatus_Deserialize = {
 	running: boolean,
 	/**  The TCP port, while running. */
 	port?: number | null,
-	/**  Why the server isn't running although it's enabled. */
+	/**  Explicitly configured port. None selects automatic. */
+	fixed_port?: number | null,
+	/**  Why starting the server or changing its port failed. */
 	error?: string | null,
 };
 
@@ -392,7 +614,9 @@ export type SyncStatus_Serialize = {
 	running: boolean,
 	/**  The TCP port, while running. */
 	port: number | null,
-	/**  Why the server isn't running although it's enabled. */
+	/**  Explicitly configured port. None selects automatic. */
+	fixed_port: number | null,
+	/**  Why starting the server or changing its port failed. */
 	error: string | null,
 };
 

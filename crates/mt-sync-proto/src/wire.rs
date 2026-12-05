@@ -85,7 +85,22 @@ pub struct PairResponse {
     pub library_id: Uuid,
     /// Desktop display name.
     pub server_name: String,
+    /// The desktop's existing device ID on re-pair, or the new requested ID.
+    /// Older servers leave this out and use the request's device ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<Uuid>,
 }
+
+/// Desktop instructions returned to a foreground paired phone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceStatus {
+    /// A one-shot sync request. Its ID is unchanged until the phone starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_sync: Option<Uuid>,
+}
+
+/// Associates a media request with the sync that scheduled it.
+pub const SYNC_SESSION_HEADER: &str = "x-mytunes-sync-session";
 
 /// `POST /v1/sync/begin` request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,6 +113,9 @@ pub struct BeginRequest {
     pub capacity_bytes: u64,
     /// Free storage of the phone.
     pub free_bytes: u64,
+    /// Bytes of synced audio in the visible device library, if reported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_bytes: Option<u64>,
     /// Bytes the owner wants left free.
     pub reserve_bytes: u64,
     /// Tracks on the phone (must match the have-list length).
@@ -215,6 +233,23 @@ pub struct PlanResponse {
     pub batches: Vec<WireBatch>,
     /// Selected tracks left out.
     pub skipped: Vec<WireSkipped>,
+}
+
+/// A desktop playlist or folder included in a sync plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WirePlaylist {
+    /// Stable playlist id in the desktop library.
+    pub id: String,
+    /// Display name.
+    pub name: String,
+    /// Playlist kind, including folders.
+    pub kind: String,
+    /// Desktop folder id, if this playlist has a parent.
+    pub parent_id: Option<String>,
+    /// Library display order.
+    pub sort_order: i64,
+    /// Tracks in playlist order, including repeats.
+    pub tracks: Vec<Uuid>,
 }
 
 /// `POST /v1/sync/{session}/progress` request.

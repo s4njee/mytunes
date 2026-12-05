@@ -3,32 +3,33 @@
 //! [`sync_device`] runs one whole session against a paired desktop:
 //!
 //! 1. send the have-list and unacknowledged play/skip/rating events;
-//! 2. fetch the plan and **stage** it: removals and metadata in one transaction,
+//! 2. fetch the plan and **stage** incoming metadata without changing visible tracks,
 //!    with rows for tracks not yet downloaded kept invisible in
 //!    `sync_staged_tracks`;
-//! 3. download files with several in flight; when an album's files are all
-//!    verified, **publish** it (artwork plus its staged rows) in one small
-//!    transaction;
-//! 4. **commit** with the desktop, then **finish**: clear staging and delete
-//!    files no track refers to.
+//! 3. download and verify new media. A wholly new album can become visible
+//!    immediately, but anything replacing old tracks stays staged;
+//! 4. make replacements, metadata changes and removals visible atomically,
+//!    commit with the desktop and clean up unreferenced media.
 //!
 //! Interrupting at any point (crash, cancel, network loss) leaves `tracks` a set
 //! of complete, playable albums. The next sync resumes: verified files and
 //! partial downloads are reused, published albums aren't planned again.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use mt_db::device::DeviceStore;
 use mt_sync_proto::have::HaveEntry;
-use mt_sync_proto::wire::{BeginRequest, EventPayload, PlanResponse, WireBatch, WireEvent};
+use mt_sync_proto::wire::{
+    BeginRequest, EventPayload, PlanResponse, WireBatch, WireEvent, WirePlaylist,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 use uuid::Uuid;
 
-use crate::{SyncClient, SyncError, safe_rel_path};
+use crate::{SyncClient, SyncError, crash_checkpoint, safe_rel_path};
 
 /// Shape of the track rows this build sends in `begin` (`schema_v`).
 pub const DEVICE_ROW_FORMAT: u32 = 1;
@@ -203,8 +204,8 @@ pub fn pending_events(db: &Connection, limit: u32) -> Result<Vec<WireEvent>> {
         .collect())
 }
 
-/// Stages a plan in one transaction: delete removed tracks, update metadata of
-/// kept tracks in place, and stage rows for tracks still to download.
+/// Stages metadata for files still to download. The previous library stays
+/// visible and playable until the verified files and final transaction are ready.
 ///
 /// # Errors
 ///
@@ -217,10 +218,6 @@ pub fn stage(db: &mut Connection, plan: &PlanResponse, rows: &[Value]) -> Result
         [&plan_id],
     )
     .map_err(db_error)?;
-    for removed in &plan.remove {
-        tx.execute("DELETE FROM tracks WHERE id = ?1", [removed.to_string()])
-            .map_err(db_error)?;
-    }
     let incoming: HashSet<Uuid> = plan
         .batches
         .iter()
@@ -244,13 +241,12 @@ pub fn stage(db: &mut Connection, plan: &PlanResponse, rows: &[Value]) -> Result
                 params![id, plan_id, rel_path, row.to_string()],
             )
             .map_err(db_error)?;
-        } else {
-            update_metadata(&tx, row)?;
         }
     }
     DeviceStore::new(&tx)
         .set_state("sync.plan", &Value::String(plan_id))
         .map_err(db_error)?;
+    crash_checkpoint("staging-transaction");
     tx.commit().map_err(db_error)
 }
 
@@ -269,7 +265,14 @@ fn update_metadata(tx: &rusqlite::Transaction<'_>, row: &Value) -> Result<()> {
         columns
             .iter()
             .enumerate()
-            .map(|(i, c)| format!("{c} = ?{}", i + 2))
+            .map(|(i, c)| {
+                let slot = i + 2;
+                if *c == "artwork_id" {
+                    format!("artwork_id = CASE WHEN ?{slot} IS NULL OR EXISTS(SELECT 1 FROM artwork WHERE id = ?{slot}) THEN ?{slot} ELSE artwork_id END")
+                } else {
+                    format!("{c} = ?{slot}")
+                }
+            })
             .collect::<Vec<_>>()
             .join(", ")
     );
@@ -294,19 +297,9 @@ fn sql_value(value: Option<&Value>) -> rusqlite::types::Value {
     }
 }
 
-/// Publishes one verified album: inserts its artwork and moves its staged rows
-/// into `tracks`, in one transaction. Every file must exist under `root` with
-/// its planned size, or nothing is published.
-///
-/// # Errors
-///
-/// A storage error, or [`SyncError::Malformed`] if a staged row is missing.
-pub fn publish(
-    db: &mut Connection,
-    root: &Path,
-    batch: &WireBatch,
-    artwork: &[(String, u8, Vec<u8>)],
-) -> Result<()> {
+/// Checks the files exist at their planned paths before opening a write transaction.
+/// The download path has already verified their full content hash.
+fn verify_batch(root: &Path, batch: &WireBatch) -> Result<()> {
     for file in &batch.files {
         let path = root.join(safe_rel_path(&file.rel_path, &file.hash)?);
         let size = std::fs::metadata(&path)
@@ -319,7 +312,10 @@ pub fn publish(
             )));
         }
     }
-    let tx = db.transaction().map_err(db_error)?;
+    Ok(())
+}
+
+fn install_artwork(tx: &rusqlite::Transaction<'_>, artwork: &crate::ArtworkFrames) -> Result<()> {
     // Artwork id -> (300 px JPEG, 600 px JPEG); both are needed to store a row.
     type ThumbPair<'a> = (Option<&'a [u8]>, Option<&'a [u8]>);
     let mut pairs: std::collections::HashMap<&str, ThumbPair<'_>> =
@@ -335,18 +331,29 @@ pub fn publish(
     for (id, pair) in pairs {
         if let (Some(small), Some(large)) = pair {
             tx.execute(
-                "INSERT OR REPLACE INTO artwork (id, thumb_300, thumb_600) VALUES (?1, ?2, ?3)",
+                "INSERT INTO artwork (id, thumb_300, thumb_600) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (id) DO NOTHING",
                 params![id, small, large],
             )
             .map_err(db_error)?;
         }
     }
+    Ok(())
+}
+
+fn install_batch(tx: &rusqlite::Transaction<'_>, batch: &WireBatch) -> Result<()> {
     let placeholders = (1..=TRACK_COLUMNS.len())
         .map(|i| format!("?{i}"))
         .collect::<Vec<_>>()
         .join(", ");
+    let updates = TRACK_COLUMNS
+        .iter()
+        .filter(|&&col| col != "id")
+        .map(|col| format!("{col} = excluded.{col}"))
+        .collect::<Vec<_>>()
+        .join(", ");
     let insert = format!(
-        "INSERT OR REPLACE INTO tracks ({}) VALUES ({placeholders})",
+        "INSERT INTO tracks ({}) VALUES ({placeholders}) ON CONFLICT (id) DO UPDATE SET {updates}",
         TRACK_COLUMNS.join(", ")
     );
     for file in &batch.files {
@@ -391,6 +398,199 @@ pub fn publish(
         tx.execute("DELETE FROM sync_staged_tracks WHERE id = ?1", [&id])
             .map_err(db_error)?;
     }
+    Ok(())
+}
+
+/// Publishes a wholly new, verified album. A batch that replaces or aliases
+/// any part of the old library stays staged for the final transaction.
+fn publish_or_stage(
+    db: &mut Connection,
+    root: &Path,
+    batch: &WireBatch,
+    artwork: &crate::ArtworkFrames,
+) -> Result<bool> {
+    verify_batch(root, batch)?;
+    let tx = db.transaction().map_err(db_error)?;
+    install_artwork(&tx, artwork)?;
+    let mut defer = false;
+    {
+        let mut conflicts = tx
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM tracks WHERE id = ?1 OR rel_path = ?2)")
+            .map_err(db_error)?;
+        for file in &batch.files {
+            if conflicts
+                .query_row(params![file.track.to_string(), file.rel_path], |r| r.get(0))
+                .map_err(db_error)?
+            {
+                defer = true;
+                break;
+            }
+        }
+    }
+    if !defer {
+        install_batch(&tx, batch)?;
+    }
+    tx.commit().map_err(db_error)?;
+    Ok(!defer)
+}
+
+fn install_playlists(tx: &rusqlite::Transaction<'_>, manifest: &[WirePlaylist]) -> Result<()> {
+    let desired: HashSet<&str> = manifest
+        .iter()
+        .map(|playlist| playlist.id.as_str())
+        .collect();
+    if desired.len() != manifest.len() {
+        return Err(SyncError::Malformed("duplicate playlist id".into()));
+    }
+    let mut local: HashMap<String, String> = tx
+        .prepare("SELECT remote_id, local_id FROM sync_playlist_ids")
+        .map_err(db_error)?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .map_err(db_error)?
+        .collect::<rusqlite::Result<_>>()
+        .map_err(db_error)?;
+    for id in local.keys().filter(|id| !desired.contains(id.as_str())) {
+        let previous = &local[id];
+        // A local playlist may have been moved into a synced folder. Detach
+        // it rather than deleting it when the desktop drops that folder.
+        tx.execute(
+            "UPDATE playlists SET parent_id = NULL WHERE parent_id = ?1",
+            [previous],
+        )
+        .map_err(db_error)?;
+        tx.execute("DELETE FROM playlists WHERE id = ?1", [previous])
+            .map_err(db_error)?;
+    }
+    for playlist in manifest {
+        let id = if let Some(id) = local.get(&playlist.id) {
+            id.clone()
+        } else {
+            // A desktop's arbitrary ID must not overwrite a local playlist.
+            // The mapping is stable across renames and future syncs.
+            let mut attempt = 0u64;
+            loop {
+                let candidate = format!("sync-playlist:{attempt}:{}", playlist.id);
+                let exists: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM playlists WHERE id = ?1)",
+                        [&candidate],
+                        |row| row.get(0),
+                    )
+                    .map_err(db_error)?;
+                if !exists {
+                    break candidate;
+                }
+                attempt += 1;
+            }
+        };
+        tx.execute(
+            "INSERT INTO playlists (id, name, kind, sort_order) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (id) DO UPDATE SET
+                name = excluded.name, kind = excluded.kind, sort_order = excluded.sort_order,
+                parent_id = NULL",
+            params![id, playlist.name, playlist.kind, playlist.sort_order],
+        )
+        .map_err(db_error)?;
+        tx.execute(
+            "INSERT OR IGNORE INTO sync_playlist_ids (remote_id, local_id) VALUES (?1, ?2)",
+            params![playlist.id, id],
+        )
+        .map_err(db_error)?;
+        local.insert(playlist.id.clone(), id);
+    }
+    let folders: HashSet<_> = manifest
+        .iter()
+        .filter(|p| p.kind == "folder")
+        .map(|p| p.id.as_str())
+        .collect();
+    let mut parent = tx
+        .prepare_cached("UPDATE playlists SET parent_id = ?2 WHERE id = ?1")
+        .map_err(db_error)?;
+    let mut clear = tx
+        .prepare_cached("DELETE FROM playlist_items WHERE playlist_id = ?1")
+        .map_err(db_error)?;
+    let mut add = tx
+        .prepare_cached(
+            "INSERT INTO playlist_items (playlist_id, position, track_id)
+         SELECT ?1, ?2, id FROM tracks WHERE id = ?3",
+        )
+        .map_err(db_error)?;
+    for playlist in manifest {
+        let id = &local[&playlist.id];
+        let parent_id = playlist
+            .parent_id
+            .as_deref()
+            .filter(|parent| *parent != playlist.id && folders.contains(parent))
+            .and_then(|parent| local.get(parent));
+        parent.execute(params![id, parent_id]).map_err(db_error)?;
+        clear.execute([id]).map_err(db_error)?;
+        // Tracks skipped by the planner or not present for any other reason
+        // do not create dangling references. Keep all repeats and ordering.
+        for (position, track) in playlist.tracks.iter().enumerate() {
+            add.execute(params![id, position as i64, track.to_string()])
+                .map_err(db_error)?;
+        }
+    }
+    Ok(())
+}
+
+fn commit_library(
+    db: &mut Connection,
+    root: &Path,
+    plan: &PlanResponse,
+    rows: &[Value],
+    deferred: &[WireBatch],
+    playlists: Option<&[WirePlaylist]>,
+) -> Result<()> {
+    for batch in deferred {
+        verify_batch(root, batch)?;
+    }
+    let tx = db.transaction().map_err(db_error)?;
+    for removed in &plan.remove {
+        tx.execute("DELETE FROM tracks WHERE id = ?1", [removed.to_string()])
+            .map_err(db_error)?;
+    }
+    // Existing volumes can hold a track whose old path is now used by a
+    // different track. Release all paths before installing any replacements;
+    // the temporary names are never visible across the transaction boundary.
+    for batch in deferred {
+        for file in &batch.files {
+            let id = file.track.to_string();
+            tx.execute(
+                "UPDATE tracks SET rel_path = ?2 WHERE id = ?1",
+                params![id, format!(".sync-replacing/{id}")],
+            )
+            .map_err(db_error)?;
+        }
+    }
+    for batch in deferred {
+        install_batch(&tx, batch)?;
+    }
+    let incoming: HashSet<Uuid> = plan
+        .batches
+        .iter()
+        .flat_map(|b| &b.files)
+        .map(|f| f.track)
+        .collect();
+    for row in rows {
+        if row
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .is_some_and(|id| !incoming.contains(&id))
+        {
+            update_metadata(&tx, row)?;
+        }
+    }
+    if let Some(playlists) = playlists {
+        install_playlists(&tx, playlists)?;
+    }
+    tx.execute("DELETE FROM sync_staged_tracks", [])
+        .map_err(db_error)?;
+    DeviceStore::new(&tx)
+        .set_state("sync.last_plan", &Value::String(plan.plan_id.to_string()))
+        .map_err(db_error)?;
+    crash_checkpoint("library-transaction");
     tx.commit().map_err(db_error)
 }
 
@@ -416,24 +616,25 @@ pub fn finish(db: &Connection, root: &Path) -> Result<u32> {
         }
     }
     let mut deleted = 0;
-    let music = root.join("music");
-    let Ok(prefixes) = std::fs::read_dir(&music) else {
-        return Ok(0);
-    };
-    for prefix in prefixes.flatten() {
-        let Ok(files) = std::fs::read_dir(prefix.path()) else {
+    for store in [root.join("music"), root.join("tmp/sync")] {
+        let Ok(prefixes) = std::fs::read_dir(&store) else {
             continue;
         };
-        for file in files.flatten() {
-            let path = file.path();
-            if file.file_type().is_ok_and(|t| t.is_file())
-                && !referenced.contains(&path)
-                && std::fs::remove_file(&path).is_ok()
-            {
-                deleted += 1;
+        for prefix in prefixes.flatten() {
+            let Ok(files) = std::fs::read_dir(prefix.path()) else {
+                continue;
+            };
+            for file in files.flatten() {
+                let path = file.path();
+                if file.file_type().is_ok_and(|t| t.is_file())
+                    && !referenced.contains(&path)
+                    && std::fs::remove_file(&path).is_ok()
+                {
+                    deleted += 1;
+                }
             }
+            let _ = std::fs::remove_dir(prefix.path());
         }
-        let _ = std::fs::remove_dir(prefix.path());
     }
     Ok(deleted)
 }
@@ -461,104 +662,145 @@ pub async fn sync_device(
             Ok(())
         }
     };
+    check(&cancel)?;
     progress(SyncProgress::Preparing);
     let mut db = mt_db::open_device(db_path).map_err(db_error)?;
     let have = have_list(&db)?;
+    let audio_bytes: i64 = db
+        .query_row(
+            "SELECT coalesce(sum(size_bytes), 0) FROM tracks",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(db_error)?;
     let begin = client
         .begin(&BeginRequest {
             device_id: session.device_id,
             schema_v: DEVICE_ROW_FORMAT,
             capacity_bytes: session.storage.capacity_bytes,
             free_bytes: session.storage.free_bytes,
+            audio_bytes: Some(audio_bytes.max(0) as u64),
             reserve_bytes: session.storage.reserve_bytes,
             track_count: have.len() as u64,
             last_plan_id: None,
         })
         .await?;
     let sid = begin.session;
-    client.put_have(&sid, &have).await?;
+    let result = async {
+        client.put_have(&sid, &have).await?;
 
-    let mut summary = SyncSummary::default();
-    loop {
-        let events = pending_events(&db, 5_000)?;
-        if events.is_empty() {
-            break;
+        let mut summary = SyncSummary::default();
+        loop {
+            let events = pending_events(&db, 5_000)?;
+            if events.is_empty() {
+                break;
+            }
+            let acked = client.send_events(&sid, &events).await?;
+            crash_checkpoint("event-remote-ack");
+            DeviceStore::new(&db)
+                .acknowledge_events(&acked)
+                .map_err(db_error)?;
+            summary.events_acked += acked.len() as u32;
+            if acked.len() < events.len() {
+                break;
+            }
         }
-        let acked = client.send_events(&sid, &events).await?;
-        DeviceStore::new(&db)
-            .acknowledge_events(&acked)
-            .map_err(db_error)?;
-        summary.events_acked += acked.len() as u32;
-        if acked.len() < events.len() {
-            break;
+        check(&cancel)?;
+
+        let plan = client.plan(&sid).await?;
+        let playlists = client.playlists(&sid).await?;
+        let mut rows = Vec::new();
+        for page in 0..plan.metadata_pages {
+            check(&cancel)?;
+            rows.extend(client.metadata_page(&sid, page).await?);
         }
+        check(&cancel)?;
+        stage(&mut db, &plan, &rows)?;
+        crash_checkpoint("staged");
+        summary.removed = plan.remove.len() as u32;
+        summary.skipped = plan
+            .skipped
+            .iter()
+            .map(|s| (s.track, s.reason.clone()))
+            .collect();
+        let files_total: u32 = plan.batches.iter().map(|b| b.files.len() as u32).sum();
+        progress(SyncProgress::Planned {
+            files: files_total,
+            bytes: plan.bytes_to_add,
+            removed: summary.removed,
+        });
+
+        let titles: std::collections::HashMap<Uuid, String> = rows
+            .iter()
+            .filter_map(|r| {
+                Some((
+                    Uuid::parse_str(r.get("id")?.as_str()?).ok()?,
+                    r.get("title")?.as_str()?.to_owned(),
+                ))
+            })
+            .collect();
+        let mut files_done = 0u32;
+        let mut bytes_done = 0u64;
+        let mut deferred = Vec::new();
+        let report = crate::run_plan_controlled(
+            client,
+            &sid,
+            &plan,
+            root,
+            session.concurrency,
+            &cancel,
+            |batch, art| {
+                if !publish_or_stage(&mut db, root, batch, art)? {
+                    deferred.push(batch.clone());
+                    return Ok(false);
+                }
+                files_done += batch.files.len() as u32;
+                bytes_done += batch.bytes;
+                summary.added += batch.files.len() as u32;
+                summary.batches += 1;
+                progress(SyncProgress::AlbumReady {
+                    files_done,
+                    files_total,
+                    bytes_done,
+                    bytes_total: plan.bytes_to_add,
+                    title: batch
+                        .files
+                        .first()
+                        .and_then(|f| titles.get(&f.track).cloned()),
+                });
+                Ok(true)
+            },
+        )
+        .await?;
+        summary.downloaded_bytes = report.downloaded_bytes;
+        check(&cancel)?;
+
+        commit_library(&mut db, root, &plan, &rows, &deferred, playlists.as_deref())?;
+        crash_checkpoint("library-committed");
+        if !deferred.is_empty() {
+            let batches = deferred.iter().map(|batch| batch.batch).collect();
+            client.progress(&sid, plan.plan_id, batches).await?;
+            summary.added += deferred
+                .iter()
+                .map(|batch| batch.files.len() as u32)
+                .sum::<u32>();
+            summary.batches += deferred.len() as u32;
+        }
+        client.commit(&sid, plan.plan_id).await?;
+        crash_checkpoint("desktop-committed");
+        summary.files_deleted = finish(&db, root)?;
+        DeviceStore::new(&db).prune_events().map_err(db_error)?;
+        progress(SyncProgress::Complete);
+        Ok(summary)
     }
-    check(&cancel)?;
-
-    let plan = client.plan(&sid).await?;
-    let mut rows = Vec::new();
-    for page in 0..plan.metadata_pages {
-        rows.extend(client.metadata_page(&sid, page).await?);
+    .await;
+    if result.is_err() {
+        // Release the desktop's session on error or cancellation; the
+        // verified audio and partial files still belong to the next run.
+        let _ =
+            tokio::time::timeout(std::time::Duration::from_secs(2), client.end_session(&sid)).await;
     }
-    stage(&mut db, &plan, &rows)?;
-    summary.removed = plan.remove.len() as u32;
-    summary.skipped = plan
-        .skipped
-        .iter()
-        .map(|s| (s.track, s.reason.clone()))
-        .collect();
-    let files_total: u32 = plan.batches.iter().map(|b| b.files.len() as u32).sum();
-    progress(SyncProgress::Planned {
-        files: files_total,
-        bytes: plan.bytes_to_add,
-        removed: summary.removed,
-    });
-
-    let titles: std::collections::HashMap<Uuid, String> = rows
-        .iter()
-        .filter_map(|r| {
-            Some((
-                Uuid::parse_str(r.get("id")?.as_str()?).ok()?,
-                r.get("title")?.as_str()?.to_owned(),
-            ))
-        })
-        .collect();
-    let mut files_done = 0u32;
-    let mut bytes_done = 0u64;
-    let report = crate::run_plan_with(
-        client,
-        &sid,
-        &plan,
-        root,
-        session.concurrency,
-        &cancel,
-        |batch, art| {
-            publish(&mut db, root, batch, art)?;
-            files_done += batch.files.len() as u32;
-            bytes_done += batch.bytes;
-            summary.added += batch.files.len() as u32;
-            summary.batches += 1;
-            progress(SyncProgress::AlbumReady {
-                files_done,
-                files_total,
-                bytes_done,
-                bytes_total: plan.bytes_to_add,
-                title: batch
-                    .files
-                    .first()
-                    .and_then(|f| titles.get(&f.track).cloned()),
-            });
-            Ok(())
-        },
-    )
-    .await?;
-    summary.downloaded_bytes = report.downloaded_bytes;
-    check(&cancel)?;
-
-    client.commit(&sid, plan.plan_id).await?;
-    summary.files_deleted = finish(&db, root)?;
-    progress(SyncProgress::Complete);
-    Ok(summary)
+    result
 }
 
 /// The directory media paths resolve against: the device database's folder.

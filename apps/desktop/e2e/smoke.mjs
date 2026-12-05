@@ -101,6 +101,40 @@ try {
   await find(".track-table");
   await find(".library-summary");
 
+  // Mocks bypass the packaged webview's app-command allowlist. Use the fresh
+  // app here to exercise both success and typed errors through real IPC.
+  const syncIpc = await wd("POST", `${s}/execute/async`, {
+    script: `
+      const done = arguments[arguments.length - 1];
+      const invoke = window.__TAURI_INTERNALS__.invoke;
+      const id = "00000000-0000-0000-0000-000000000001";
+      const kind = error => error?.kind ?? String(error);
+      (async () => {
+        const fixed = await invoke("sync_set_fixed_port", { port: 49179 });
+        const automatic = await invoke("sync_set_fixed_port", { port: null });
+        const online = await invoke("sync_devices_online");
+        const start = await invoke("sync_device_start", { id });
+        const get = await invoke("sync_device_music_get", { id }).then(() => "unexpected", kind);
+        const save = await invoke("sync_device_music_save", { id, settings: {} }).then(() => "unexpected", kind);
+        await invoke("sync_device_disconnect", { id });
+        return { fixed: fixed.fixed_port, automatic: automatic.fixed_port, online, start, get, save };
+      })().then(done, error => done({ message: kind(error) }));
+    `,
+    args: [],
+  });
+  if (
+    syncIpc.fixed !== 49179 ||
+    syncIpc.automatic !== null ||
+    !Array.isArray(syncIpc.online) ||
+    syncIpc.online.length !== 0 ||
+    syncIpc.start !== "offline" ||
+    syncIpc.get !== "library" ||
+    syncIpc.save !== "library"
+  ) {
+    throw new Error(`Unexpected sync IPC response: ${JSON.stringify(syncIpc)}`);
+  }
+  console.log("Packaged sync commands reached their handlers through the real webview");
+
   const ipc = await wd("POST", `${s}/execute/async`, {
     script: `
       const done = arguments[arguments.length - 1];

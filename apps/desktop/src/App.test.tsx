@@ -1,10 +1,15 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
 import type { Channel } from "@tauri-apps/api/core";
 import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, expect, test } from "vitest";
 import { App } from "./App";
-import type { ScanUpdate, ViewSpec_Deserialize, WindowSettings_Serialize } from "./bindings";
+import type {
+  ScanUpdate,
+  SyncProgress_Deserialize,
+  ViewSpec_Deserialize,
+  WindowSettings_Serialize,
+} from "./bindings";
 
 afterEach(() => {
   cleanup();
@@ -224,6 +229,11 @@ test("Allow Wi-Fi sync saves the preference and shows that the server is listeni
         calls.push(args);
         return { enabled: true, running: true, port: 47123, error: null };
       }
+      if (command === "sync_set_fixed_port") {
+        calls.push(args);
+        const { port } = args as { port: number | null };
+        return { enabled: true, running: true, port: port ?? 47123, fixed_port: port, error: null };
+      }
       if (command === "subscribe_player" || command === "subscribe_scan") return null;
       if (command === "browser_facets") return { genres: [], artists: [], albums: [] };
       if (command === "view_open")
@@ -246,6 +256,23 @@ test("Allow Wi-Fi sync saves the preference and shows that the server is listeni
   await waitFor(() => expect(calls).toEqual([{ enabled: true }]));
   expect(await screen.findByText("Paired phones can sync over Wi-Fi (port 47123).")).toBeDefined();
   expect((toggle as HTMLInputElement).checked).toBe(true);
+
+  const port = screen.getByRole("textbox", { name: "Wi-Fi sync port" });
+  const applyPort = screen.getByRole("button", { name: "Apply port" }) as HTMLButtonElement;
+  fireEvent.input(port, { target: { value: "65536" } });
+  await waitFor(() => expect(port.getAttribute("aria-invalid")).toBe("true"));
+  expect(applyPort.disabled).toBe(true);
+  fireEvent.input(port, { target: { value: "48111" } });
+  await waitFor(() => expect(applyPort.disabled).toBe(false));
+  fireEvent.click(applyPort);
+  await screen.findByText("Paired phones can sync over Wi-Fi (port 48111).");
+  await waitFor(() => expect((port as HTMLInputElement).value).toBe("48111"));
+
+  fireEvent.input(port, { target: { value: "" } });
+  await waitFor(() => expect(applyPort.disabled).toBe(false));
+  fireEvent.click(applyPort);
+  await screen.findByText("Paired phones can sync over Wi-Fi (port 47123).");
+  expect(calls).toEqual([{ enabled: true }, { port: 48111 }, { port: null }]);
 });
 
 test("pairing a phone shows the code, announces the phone, and Forget removes it", async () => {
@@ -314,4 +341,117 @@ test("pairing a phone shows the code, announces the phone, and Forget removes it
     expect(calls.find((c) => c.command === "sync_device_forget")?.args).toEqual({ id: "phone-1" }),
   );
   await waitFor(() => expect(screen.queryByRole("button", { name: "Kitchen iPhone" })).toBeNull());
+});
+
+test("selecting a phone shows its sync view, which follows the sync stream", async () => {
+  let progress: Channel<SyncProgress_Deserialize> | undefined;
+  const iphone = {
+    id: "phone-1",
+    name: "iPhone",
+    model: "iPhone14,2",
+    platform: "ios",
+    paired_at: 0,
+    last_sync_at: null,
+  };
+  let reports = false;
+  let online = true;
+  const disconnects: string[] = [];
+  mockIPC(
+    (command, args) => {
+      if (command === "subscribe_sync") {
+        progress = (args as { channel: Channel<SyncProgress_Deserialize> }).channel;
+        return null;
+      }
+      if (command === "subscribe_player" || command === "subscribe_scan") return null;
+      if (command === "import_settings_get") return { copy_files: false, watched_folders: [] };
+      if (command === "sync_status_get")
+        return { enabled: true, running: true, port: 44399, error: null };
+      if (command === "sync_devices_online") return online ? [iphone.id] : [];
+      if (command === "sync_device_disconnect") {
+        disconnects.push((args as { id: string }).id);
+        online = false;
+        return null;
+      }
+      if (command === "sync_devices_list")
+        return reports
+          ? [{ ...iphone, capacity_bytes: 128e9, free_bytes: 36e9, audio_bytes: 24e9 }]
+          : [iphone];
+      if (command === "browser_facets") return { genres: [], artists: [], albums: [] };
+      if (command === "window_settings_get") return {};
+      if (command === "view_open")
+        return { view_id: "1", count: 0, revision: 0, totals: emptyTotals };
+      if (command === "view_rows") return [];
+      throw new Error(`unexpected command ${command}`);
+    },
+    { shouldMockEvents: true },
+  );
+  render(() => <App />);
+  // Let startup finish before the test does.
+  await waitFor(() => expect(screen.getByRole("status").textContent).toBe("0 songs, 0 min, 0 B"));
+  fireEvent.click(await screen.findByRole("button", { name: "iPhone" }));
+  expect(await screen.findByText("Not syncing")).toBeTruthy();
+  expect(screen.getByText(/Last synced never/)).toBeTruthy();
+  expect(screen.queryByRole("grid")).toBeNull();
+
+  const update = (changes: Partial<SyncProgress_Deserialize>) =>
+    progress?.onmessage({
+      device_id: "phone-1",
+      device_name: "iPhone",
+      stage: "copying",
+      files_done: 1204,
+      files_total: 13418,
+      bytes_done: 8_600_000_000,
+      bytes_total: 96_000_000_000,
+      albums_done: 12,
+      albums_total: 137,
+      removed: 0,
+      current_title: "Bohemian Rhapsody",
+      current_artist: "Queen",
+      updated_ms: Date.now(),
+      ...changes,
+    });
+  await waitFor(() => expect(progress).toBeDefined());
+  expect(screen.getByText("Storage will appear after the phone starts a sync.")).toBeTruthy();
+  reports = true;
+  update({ stage: "preparing" });
+  const storage = await screen.findByRole("list", { name: "Device storage" });
+  expect(screen.getByText("128.0 GB capacity · Reported at sync start")).toBeTruthy();
+  expect(within(storage).getByText("Audio 24.0 GB")).toBeTruthy();
+  expect(within(storage).getByText("Other 68.0 GB")).toBeTruthy();
+  expect(within(storage).getByText("Free 36.0 GB")).toBeTruthy();
+  update({});
+  expect(await screen.findByText("Do not disconnect.")).toBeTruthy();
+  expect(screen.getByText("Syncing")).toBeTruthy();
+  expect(screen.getByText("Copying 1,204 of 13,418")).toBeTruthy();
+  expect(screen.getByText("8.6 of 96.0 GB")).toBeTruthy();
+  expect(screen.getByText("Bohemian Rhapsody")).toBeTruthy();
+  expect(screen.getByText("Queen")).toBeTruthy();
+  expect(screen.getByText("12 of 137 albums ready to play")).toBeTruthy();
+  expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe("9");
+
+  update({ stage: "complete", files_done: 13418, albums_done: 137, current_title: null });
+  expect(await screen.findByText("Sync complete")).toBeTruthy();
+  expect(
+    screen.getByText("13,418 songs added · 0 removed. 137 albums ready to play."),
+  ).toBeTruthy();
+
+  // A copying sync that stops changing has lost its phone.
+  update({ updated_ms: Date.now() - 120_000 });
+  expect(await screen.findByText("Sync stopped")).toBeTruthy();
+  expect(
+    screen.getByText(
+      "Lost the connection to iPhone. The 12 albums copied so far are ready to play; the rest continues next time.",
+    ),
+  ).toBeTruthy();
+
+  expect(await screen.findByRole("img", { name: "iPhone: Online" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Disconnect iPhone" }));
+  expect(await screen.findByRole("img", { name: "iPhone: Offline" })).toBeTruthy();
+  expect(disconnects).toEqual([iphone.id]);
+  expect(screen.getByRole("button", { name: "iPhone" })).toBeTruthy();
+  update({ stage: "disconnected" });
+  expect(await screen.findByText(/Disconnected iPhone from this computer/)).toBeTruthy();
+
+  fireEvent.click(screen.getByRole("button", { name: "Music" }));
+  expect(await screen.findByRole("grid")).toBeTruthy();
 });

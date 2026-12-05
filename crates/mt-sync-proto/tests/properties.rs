@@ -102,22 +102,31 @@ fn kept(library: &[LibraryTrack], device: &DeviceInputs) -> HashSet<TrackKey> {
         .have
         .iter()
         .filter(|h| {
-            by_id.get(&h.track).is_some_and(|t| {
-                t.selected && t.status == TrackStatus::Ok && t.file_rev == h.file_rev
-            })
+            by_id
+                .get(&h.track)
+                .is_some_and(|t| t.selected && t.file_rev == h.file_rev)
         })
         .map(|h| h.track)
         .collect()
 }
 
-/// The phone after executing `plan`: removals gone, batches present at the
-/// library revision, free space reduced by what was added (credits as planned).
-fn apply(library: &[LibraryTrack], device: &DeviceInputs, plan: &SyncPlan) -> DeviceInputs {
-    let removed: HashSet<_> = plan.remove.iter().copied().collect();
+/// Apply the plan while holding the free-space budget fixed apart from the
+/// transferred data. A later measured increase in free space can admit more.
+fn apply(device: &DeviceInputs, plan: &SyncPlan) -> DeviceInputs {
+    let updated: HashSet<_> = plan
+        .remove
+        .iter()
+        .copied()
+        .chain(
+            plan.batches
+                .iter()
+                .flat_map(|b| b.files.iter().map(|file| file.track)),
+        )
+        .collect();
     let mut have: Vec<HaveEntry> = device
         .have
         .iter()
-        .filter(|h| !removed.contains(&h.track))
+        .filter(|h| !updated.contains(&h.track))
         .copied()
         .collect();
     for file in plan.batches.iter().flat_map(|b| &b.files) {
@@ -126,10 +135,9 @@ fn apply(library: &[LibraryTrack], device: &DeviceInputs, plan: &SyncPlan) -> De
             file_rev: file.file_rev,
         });
     }
-    let _ = library;
     DeviceInputs {
         have,
-        free_bytes: plan.budget_bytes + device.reserve_bytes - plan.bytes_to_add,
+        free_bytes: device.free_bytes.saturating_sub(plan.bytes_to_add),
         reserve_bytes: device.reserve_bytes,
     }
 }
@@ -143,12 +151,15 @@ proptest! {
         let added: u64 = plan.batches.iter().map(|b| b.bytes).sum();
         prop_assert_eq!(added, plan.bytes_to_add);
         prop_assert!(plan.bytes_to_add <= plan.budget_bytes);
-        prop_assert!(plan.budget_bytes <= (device.free_bytes + library.iter().map(|t| t.size).sum::<u64>()).saturating_sub(device.reserve_bytes));
+        prop_assert_eq!(plan.budget_bytes, device.free_bytes.saturating_sub(device.reserve_bytes));
     }
 
     #[test]
     fn current_selected_tracks_are_left_alone((library, device, options) in scenario()) {
         let plan = plan_sync(&library, &device, options);
+        for selected in library.iter().filter(|track| track.selected) {
+            prop_assert!(!plan.remove.contains(&selected.track));
+        }
         let kept = kept(&library, &device);
         for track in &kept {
             prop_assert!(!plan.remove.contains(track));
@@ -209,7 +220,7 @@ proptest! {
     #[test]
     fn replanning_after_a_sync_changes_nothing((library, device, options) in scenario()) {
         let plan = plan_sync(&library, &device, options);
-        let after = apply(&library, &device, &plan);
+        let after = apply(&device, &plan);
         let again = plan_sync(&library, &after, options);
         prop_assert!(again.is_empty(), "second plan: {:?}", again);
     }

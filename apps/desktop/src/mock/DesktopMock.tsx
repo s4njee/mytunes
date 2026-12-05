@@ -1,6 +1,44 @@
 import { createSignal } from "solid-js";
+import type { SyncProgress_Deserialize } from "../bindings";
 import { LibraryWindow, type SourceGroup, type Theme, type Track } from "../library/LibraryWindow";
+import { SyncView } from "../library/SyncView";
 import cover from "./aerial-lines.webp";
+
+const mockPhone = {
+  id: "phone",
+  name: "iPhone",
+  model: "iPhone14,2",
+  platform: "ios",
+  paired_at: 0,
+  capacity_bytes: 128e9,
+  free_bytes: 46e9,
+  audio_bytes: 31e9,
+  last_sync_at: Date.now() - 2 * 3_600_000,
+};
+
+/** The same figures as the phone's sync screen mock (design/mobile-sync). */
+function mockSync(stage: string | null): SyncProgress_Deserialize | undefined {
+  if (stage === "idle") return undefined;
+  const copying: SyncProgress_Deserialize = {
+    device_id: mockPhone.id,
+    device_name: mockPhone.name,
+    stage: "copying",
+    files_done: 1204,
+    files_total: 13418,
+    bytes_done: 8_600_000_000,
+    bytes_total: 96_000_000_000,
+    albums_done: 12,
+    albums_total: 137,
+    removed: 0,
+    current_title: "Bohemian Rhapsody",
+    current_artist: "Queen",
+    updated_ms: Date.now() + 3_600_000,
+  };
+  if (stage === "complete")
+    return { ...copying, stage: "complete", files_done: 13418, albums_done: 137 };
+  if (stage === "stopped") return { ...copying, updated_ms: 0 };
+  return copying;
+}
 
 const initialTrack: Track = {
   id: "breakwater",
@@ -207,7 +245,7 @@ const songs: Track[] = [
 
 const sources: SourceGroup[] = [
   { label: "Library", sources: [{ name: "Music", icon: "music" }] },
-  { label: "Devices", sources: [{ name: "MyTunes Pod", icon: "phone", eject: true }] },
+  { label: "Devices", sources: [{ name: "iPhone", icon: "phone", eject: true }] },
   {
     label: "Playlists",
     sources: [
@@ -260,7 +298,9 @@ export function DesktopMock() {
   const [theme, setTheme] = createSignal<Theme>(
     param === "light" || param === "dark" ? param : preferred,
   );
-  const [source, setSource] = createSignal("Music");
+  // ?sync=idle|copying|complete|stopped opens the phone's sync view.
+  const syncParam = new URLSearchParams(window.location.search).get("sync");
+  const [source, setSource] = createSignal(syncParam ? mockPhone.name : "Music");
   const [activeFacets, setFacets] = createSignal<Record<string, string>>({});
   const [track, setTrack] = createSignal(initialTrack);
   const [selected, setSelected] = createSignal(initialTrack.id);
@@ -291,6 +331,11 @@ export function DesktopMock() {
       selectedId={selected()}
       sources={sources}
       activeSource={source()}
+      content={() =>
+        source() === mockPhone.name ? (
+          <SyncView device={mockPhone} progress={mockSync(syncParam)} />
+        ) : undefined
+      }
       facets={facetValues.map(({ label, values: [allLabel, ...values] }) => {
         const name = activeFacets()[label];
         return {

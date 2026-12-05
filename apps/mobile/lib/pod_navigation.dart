@@ -5,7 +5,7 @@ import 'package:flutter/widgets.dart';
 
 import 'pod_shell.dart';
 
-enum PodScreen { menu, nowPlaying, albums, songs, queue, equalizer }
+enum PodScreen { menu, nowPlaying, albums, songs, queue, equalizer, pair, sync }
 
 /// Screen history inside the wheel surface, independent of Flutter routes.
 class PodNavigation extends StatefulWidget {
@@ -49,6 +49,7 @@ class PodNavigationState extends State<PodNavigation>
 
   PodScreen get screen => _screens.last.id;
   int get selection => _screens.last.selection;
+  bool get transitioning => _progress.isAnimating;
 
   void select(int index) {
     if (selection != index) setState(() => _screens.last.selection = index);

@@ -26,9 +26,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "subscribe_sync",
         "sync_status_get",
         "sync_set_enabled",
+        "sync_set_fixed_port",
         "sync_pair_begin",
         "sync_pair_cancel",
         "sync_devices_list",
+        "sync_devices_online",
+        "sync_device_music_get",
+        "sync_device_music_save",
+        "sync_device_start",
+        "sync_device_disconnect",
         "sync_device_forget",
     ]);
     let mut attributes = Attributes::new().app_manifest(manifest);

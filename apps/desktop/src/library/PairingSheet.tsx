@@ -123,7 +123,7 @@ export function PairingSheet(props: PairingSheetProps) {
           event.preventDefault();
         }}
       >
-        <Show when={!props.pairedName && expired()}>
+        <Show when={!props.pairedName && props.sheet}>
           <button type="button" onClick={() => props.onNewCode()}>
             New Code
           </button>

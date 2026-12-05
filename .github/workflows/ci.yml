@@ -86,6 +86,7 @@ jobs:
           }
           EOF
           ALSA_CONFIG_PATH="$alsa_config" cargo test --locked -p mt-audio --test device -- --ignored --test-threads=1
+          ALSA_CONFIG_PATH="$alsa_config" cargo test --locked -p mt_ffi --lib sync_then_listen_then_sync_updates_desktop_plays -- --ignored
 
   desktop:
     name: Desktop app (${{ matrix.os }})

@@ -22,6 +22,8 @@ import 'src/rust/api/device.dart';
 import 'src/rust/api/playback.dart';
 import 'src/rust/frb_generated.dart';
 import 'src/wheel_scrub.dart';
+import 'sync_flow.dart';
+import 'sync_screens.dart';
 import 'theme/font_licences.dart';
 import 'theme/mt_theme.dart';
 import 'theme/tokens.g.dart';
@@ -35,22 +37,46 @@ Future<void> main() async {
   registerFontLicences();
   await RustLib.init();
   final mediaSession = await PodMediaSession.start();
-  runApp(MyTunesPod(library: _openLibrary(), mediaSession: mediaSession));
+  final directory = await getApplicationSupportDirectory();
+  final databasePath = directory.uri.resolve('device.sqlite').toFilePath();
+  final library = _openLibrary(databasePath);
+  runApp(
+    MyTunesPod(
+      library: library,
+      mediaSession: mediaSession,
+      syncBackend: RustSyncBackend(
+        library: library,
+        databasePath: databasePath,
+      ),
+    ),
+  );
 }
 
-Future<DeviceLibrary> _openLibrary() async {
-  final directory = await getApplicationSupportDirectory();
-  return openDeviceDb(
-    path: directory.uri.resolve('device.sqlite').toFilePath(),
-  );
+Future<DeviceLibrary> _openLibrary(String databasePath) async {
+  if (defaultTargetPlatform == TargetPlatform.android) {
+    const platform = MethodChannel('mytunes/platform');
+    final music = await platform.invokeMethod<String>('musicStorageDirectory');
+    if (music != null) {
+      return openDeviceDbWithMusic(path: databasePath, music: music);
+    }
+  }
+  return openDeviceDb(path: databasePath);
 }
 
 /// MyTunes Pod follows the platform's light or dark appearance.
 class MyTunesPod extends StatefulWidget {
-  const MyTunesPod({super.key, this.library, this.mediaSession});
+  const MyTunesPod({
+    super.key,
+    this.library,
+    this.mediaSession,
+    this.syncBackend,
+  });
 
   final Future<DeviceLibrary>? library;
   final PodMediaSession? mediaSession;
+
+  /// Pairing and Wi-Fi sync (E9.S2–S4); null hides them.
+  final SyncBackend? syncBackend;
 
   @override
   State<MyTunesPod> createState() => _MyTunesPodState();
@@ -79,6 +105,7 @@ class _MyTunesPodState extends State<MyTunesPod> {
       home: _LibraryHome(
         library: widget.library,
         mediaSession: widget.mediaSession,
+        syncBackend: widget.syncBackend,
         onThemeRestored: (mode) {
           if (_theme != mode) setState(() => _theme = mode);
         },
@@ -92,11 +119,13 @@ class _LibraryHome extends StatefulWidget {
     required this.library,
     required this.mediaSession,
     required this.onThemeRestored,
+    this.syncBackend,
   });
 
   final Future<DeviceLibrary>? library;
   final PodMediaSession? mediaSession;
   final ValueChanged<ThemeMode> onThemeRestored;
+  final SyncBackend? syncBackend;
 
   @override
   State<_LibraryHome> createState() => _LibraryHomeState();
@@ -141,12 +170,22 @@ class _LibraryHomeState extends State<_LibraryHome>
   bool _foreground = true;
   Timer? _saveTimer;
   Future<void> _saves = Future.value();
+  final _navigation = GlobalKey<PodNavigationState>();
+  late final SyncController? _sync = widget.syncBackend == null
+      ? null
+      : (SyncController(
+          widget.syncBackend!,
+          onLibraryChanged: _libraryChanged,
+          onDesktopSync: _startDesktopSync,
+        )..addListener(_syncChanged));
+  Timer? _syncDoneTimer;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     widget.mediaSession?.onCommand = _mediaCommand;
+    unawaited(_sync?.load());
     if (widget.library != null) {
       _restoring = true;
       unawaited(_restoreSession());
@@ -263,6 +302,7 @@ class _LibraryHomeState extends State<_LibraryHome>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _sync?.lifecycleChanged(state);
     if (state == AppLifecycleState.resumed) {
       _foreground = true;
       _scheduleSave();
@@ -271,6 +311,133 @@ class _LibraryHomeState extends State<_LibraryHome>
       _foreground = false;
       _saveSession();
     }
+  }
+
+  /// Synced albums arrived: refresh counts and the song and album lists.
+  void _libraryChanged() {
+    final library = widget.library;
+    if (!mounted || library == null) return;
+    setState(() {
+      _counts = library.then((library) => library.libraryCounts());
+      _songs.clear();
+      _albums.clear();
+    });
+  }
+
+  void _syncChanged() {
+    if (!mounted) return;
+    setState(() {});
+    final sync = _sync!;
+    if (sync.syncStep == SyncStep.complete && _syncDoneTimer == null) {
+      // "Sync complete" shows briefly, then the Menu returns (E9.S4 AC3).
+      _syncDoneTimer = Timer(const Duration(milliseconds: 1500), () {
+        _syncDoneTimer = null;
+        final navigation = _navigation.currentState;
+        if (navigation?.screen == PodScreen.sync &&
+            sync.syncStep == SyncStep.complete) {
+          navigation!.menu();
+        }
+      });
+    }
+  }
+
+  List<LibraryMenuItem> get _menuItems => [
+    ...LibraryMenuItem.unpaired,
+    if (_sync?.loaded == true) LibraryMenuItem.sync,
+  ];
+
+  /// First launch: no music and no computer paired yet (E9.S2 AC1).
+  bool _showEmptyLibrary(LibraryCounts? counts) {
+    final sync = _sync;
+    return sync != null &&
+        sync.loaded &&
+        sync.computer == null &&
+        (counts != null || widget.library == null) &&
+        (counts?.songs ?? 0) == 0;
+  }
+
+  SyncScreenSpec? _syncSpec(PodScreen screen) => switch (screen) {
+    PodScreen.pair => SyncScreens.pair(
+      _sync!,
+      camera: _sync.pairStep == PairStep.scan
+          ? _sync.backend.camera(
+              onCode: (code) => unawaited(_sync.codeScanned(code)),
+              onDenied: _sync.cameraDenied,
+              onFailed: _sync.cameraFailed,
+            )
+          : null,
+    ),
+    PodScreen.sync => SyncScreens.sync(_sync!),
+    _ => null,
+  };
+
+  bool _startDesktopSync() {
+    final navigation = _navigation.currentState;
+    if (!mounted ||
+        _restoring ||
+        navigation == null ||
+        navigation.transitioning ||
+        navigation.screen == PodScreen.pair ||
+        navigation.screen == PodScreen.sync) {
+      return false;
+    }
+    _startSync(navigation);
+    return true;
+  }
+
+  void _startSync(PodNavigationState navigation) {
+    _sync!.startSync();
+    navigation.push(PodScreen.sync);
+  }
+
+  VoidCallback? _syncCentre(PodNavigationState navigation) {
+    final sync = _sync!;
+    final choice = sync.choice;
+    if (navigation.screen == PodScreen.pair) {
+      return switch (sync.pairStep) {
+        PairStep.scan when kDebugMode => () async {
+          if (await pastedCode() case final code?) await sync.codeScanned(code);
+        },
+        PairStep.paired =>
+          () => choice == 0 ? _startSync(navigation) : navigation.menu(),
+        PairStep.cantReach => () => switch (choice) {
+          0 => unawaited(sync.retryPair()),
+          1 => sync.startScan(),
+          2 when defaultTargetPlatform == TargetPlatform.iOS => unawaited(
+            sync.backend.openAppSettings(),
+          ),
+          _ => navigation.menu(),
+        },
+        PairStep.cameraFailed =>
+          () => choice == 0 ? sync.startScan() : navigation.menu(),
+        PairStep.cameraDenied =>
+          () => choice == 0
+              ? unawaited(sync.backend.openAppSettings())
+              : navigation.menu(),
+        _ => null,
+      };
+    }
+    return switch (sync.syncStep) {
+      SyncStep.confirmStop =>
+        () => choice == 0 ? sync.keepSyncing() : sync.stopSync(),
+      SyncStep.stopped =>
+        () => choice == 0 ? sync.startSync() : navigation.menu(),
+      SyncStep.revoked => navigation.menu,
+      _ => null,
+    };
+  }
+
+  /// MENU on the pairing and sync screens: back out, or ask before stopping a sync.
+  VoidCallback _syncMenu(PodNavigationState navigation) {
+    final sync = _sync!;
+    if (navigation.screen == PodScreen.sync) {
+      return switch (sync.syncStep) {
+        SyncStep.running => sync.requestStop,
+        SyncStep.confirmStop => sync.keepSyncing,
+        _ => navigation.menu,
+      };
+    }
+    return navigation.menu;
   }
 
   void _equalizerStep(PodNavigationState navigation, int direction) {
@@ -561,8 +728,24 @@ class _LibraryHomeState extends State<_LibraryHome>
     LibraryCounts? counts,
   ) {
     switch (navigation.screen) {
+      case PodScreen.menu when _showEmptyLibrary(counts):
+        return () {
+          _sync!.startScan();
+          navigation.push(PodScreen.pair);
+        };
       case PodScreen.menu:
-        final item = LibraryMenuItem.values[navigation.selection];
+        final item =
+            _menuItems[navigation.selection.clamp(0, _menuItems.length - 1)];
+        if (item == LibraryMenuItem.sync) {
+          return () {
+            if (_sync!.computer == null) {
+              _sync.startScan();
+              navigation.push(PodScreen.pair);
+            } else {
+              _startSync(navigation);
+            }
+          };
+        }
         if (item == LibraryMenuItem.nowPlaying && !_hasPlayed) return null;
         final initialIndex = item == LibraryMenuItem.queue && _queue.isNotEmpty
             ? (_queueIndex ?? 0).clamp(0, _queue.length - 1)
@@ -576,6 +759,8 @@ class _LibraryHomeState extends State<_LibraryHome>
         return _toggle;
       case PodScreen.equalizer:
         return () => _equalizerCentre(navigation);
+      case PodScreen.pair || PodScreen.sync:
+        return _syncCentre(navigation);
       default:
         return null;
     }
@@ -583,7 +768,7 @@ class _LibraryHomeState extends State<_LibraryHome>
 
   int _selectionCount(PodScreen screen, LibraryCounts? counts) =>
       switch (screen) {
-        PodScreen.menu => LibraryMenuItem.values.length,
+        PodScreen.menu => _showEmptyLibrary(counts) ? 1 : _menuItems.length,
         PodScreen.albums => counts?.albums ?? 0,
         PodScreen.songs => counts?.songs ?? 0,
         PodScreen.queue => _queue.length,
@@ -609,6 +794,22 @@ class _LibraryHomeState extends State<_LibraryHome>
       _centreAction(navigation, counts)?.call();
     }
 
+    if (screen == PodScreen.menu && _showEmptyLibrary(counts)) {
+      return const PodDisplay(
+        eyebrow: 'Library',
+        metadata: 'No music yet',
+        body: PodStack(
+          children: [
+            PodMessage(
+              title: 'No music yet',
+              body: 'Sync music from MyTunes on your computer over Wi\u2011Fi.',
+            ),
+            PodChoices(choices: ['Pair with Computer'], selection: 0),
+          ],
+        ),
+      );
+    }
+    if (_syncSpec(screen) case final spec?) return spec.display;
     return switch (screen) {
       PodScreen.menu => PodDisplay(
         eyebrow: 'Library',
@@ -628,6 +829,11 @@ class _LibraryHomeState extends State<_LibraryHome>
                 hasPlayed: _hasPlayed,
                 onSelect: select,
                 onActivate: activate,
+                items: _menuItems,
+                syncLabel: _sync?.computer == null
+                    ? 'Pair with Computer'
+                    : 'Sync with ${_sync!.computer!.serverName}',
+                syncDetail: syncAge(_sync?.lastSync),
               ),
             ),
             if (_notice case final notice?)
@@ -708,6 +914,7 @@ class _LibraryHomeState extends State<_LibraryHome>
           },
         ),
       ),
+      PodScreen.pair || PodScreen.sync => const SizedBox.shrink(),
     };
   }
 
@@ -754,6 +961,8 @@ class _LibraryHomeState extends State<_LibraryHome>
     WidgetsBinding.instance.removeObserver(this);
     widget.mediaSession?.onCommand = null;
     _saveTimer?.cancel();
+    _syncDoneTimer?.cancel();
+    _sync?.dispose();
     unawaited(_playerEvents?.cancel());
     _scrub.dispose();
     _playback.dispose();
@@ -786,15 +995,32 @@ class _LibraryHomeState extends State<_LibraryHome>
           _ => '0 songs · 0 albums',
         };
         return PodNavigation(
+          key: _navigation,
           initialScreen: _screen,
           initialSelection: _screen == PodScreen.queue ? _queueIndex ?? 0 : 0,
           onScreenChanged: (screen) {
-            _screen = screen;
+            // Pairing and syncing never resume after a restart.
+            _screen = screen == PodScreen.pair || screen == PodScreen.sync
+                ? PodScreen.menu
+                : screen;
             _scheduleSave();
           },
           display: (context, screen, selection) =>
               _display(context, screen, selection, counts, metadata),
           deck: (context, navigation) {
+            if (_syncSpec(navigation.screen) case final spec?) {
+              final choices = spec.choices.length;
+              return ClickWheel(
+                screen: PodScreen.menu,
+                centreLabel: spec.centreLabel,
+                hint: spec.hint,
+                onMenu: _syncMenu(navigation),
+                onCentre: spec.menuOnly ? null : _syncCentre(navigation),
+                onStep: choices == 0
+                    ? null
+                    : (direction) => _sync!.moveChoice(direction, choices),
+              );
+            }
             final count = _selectionCount(navigation.screen, counts);
             final now = navigation.screen == PodScreen.nowPlaying;
             final equalizer = navigation.screen == PodScreen.equalizer;

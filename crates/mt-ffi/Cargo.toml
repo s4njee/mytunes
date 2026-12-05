@@ -25,6 +25,7 @@ mt-sync-client.workspace = true
 mt-sync-proto.workspace = true
 mt-types.workspace = true
 flutter_rust_bridge = "=2.13.0"
+libc = "=0.2.191"
 rusqlite.workspace = true
 serde_json.workspace = true
 tempfile = "=3.27.0"

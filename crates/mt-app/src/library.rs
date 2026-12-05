@@ -573,6 +573,43 @@ impl DesktopLibrary {
         crate::settings::save(&self.state()?.db, crate::sync::KEY, value)
     }
 
+    /// The explicitly configured Wi-Fi sync port, or automatic if absent.
+    ///
+    /// # Errors
+    /// Returns an error when the library cannot read the setting.
+    pub fn sync_fixed_port(&self) -> Result<Option<u16>, AppError> {
+        crate::settings::load(&self.state()?.db, "desktop.sync.fixed_port")
+    }
+
+    /// Stores the port separately from the enable preference. Choosing a
+    /// port before pairing does not change the default first-pairing behavior.
+    ///
+    /// # Errors
+    /// Returns an error for port zero or when the library cannot save.
+    pub fn save_sync_fixed_port(&self, port: Option<u16>) -> Result<(), AppError> {
+        if port == Some(0) {
+            return Err(AppError::Unavailable);
+        }
+        crate::settings::save(&self.state()?.db, "desktop.sync.fixed_port", &port)
+    }
+
+    /// The last automatic port, reused when free so saved QR endpoints
+    /// continue to work after a desktop restart on the same network.
+    ///
+    /// # Errors
+    /// Returns an error when the library cannot read the setting.
+    pub fn sync_last_auto_port(&self) -> Result<Option<u16>, AppError> {
+        crate::settings::load(&self.state()?.db, "desktop.sync.last_auto_port")
+    }
+
+    /// Remembers the bound port after an automatic start.
+    ///
+    /// # Errors
+    /// Returns an error when the library cannot save the setting.
+    pub fn remember_sync_auto_port(&self, port: u16) -> Result<(), AppError> {
+        crate::settings::save(&self.state()?.db, "desktop.sync.last_auto_port", &port)
+    }
+
     /// Phones paired with this library, most recently paired first.
     ///
     /// # Errors
@@ -582,7 +619,7 @@ impl DesktopLibrary {
         let mut statement = state
             .db
             .prepare(
-                "SELECT id, name, model, platform, paired_at, last_sync_at FROM devices
+                "SELECT id, name, model, platform, paired_at, last_sync_at, capacity_bytes, free_bytes, audio_bytes FROM devices
                  ORDER BY paired_at DESC, name",
             )
             .map_err(|_| AppError::Library)?;
@@ -595,6 +632,9 @@ impl DesktopLibrary {
                     platform: row.get(3)?,
                     paired_at: row.get(4)?,
                     last_sync_at: row.get(5)?,
+                    capacity_bytes: row.get(6)?,
+                    free_bytes: row.get(7)?,
+                    audio_bytes: row.get(8)?,
                 })
             })
             .map_err(|_| AppError::Library)?;
@@ -674,6 +714,45 @@ mod tests {
             )
             .expect("seed test library");
         (dir, library)
+    }
+
+    #[test]
+    fn first_successful_pairing_defaults_sync_on_but_respects_an_explicit_off() {
+        let (_dir, library) = library_with_tracks();
+        assert!(!library.sync_settings().expect("default preference").enabled);
+        library
+            .save_sync_fixed_port(Some(47123))
+            .expect("choose a port");
+        assert!(
+            !library
+                .sync_settings()
+                .expect("port does not enable sync")
+                .enabled
+        );
+        let add_device = |id: &str, fingerprint: Vec<u8>| {
+            library.state().expect("lock test library").db.execute(
+                "INSERT INTO devices (id, name, platform, cert_fingerprint, paired_at, sync_mode)
+                 VALUES (?1, 'Phone', 'ios', ?2, 10, 'all')",
+                rusqlite::params![id, fingerprint],
+            ).expect("successful pairing");
+        };
+        add_device("first", vec![1]);
+        assert!(
+            library
+                .sync_settings()
+                .expect("first pair enables sync")
+                .enabled
+        );
+        library
+            .save_sync_settings(&crate::sync::SyncSettings { enabled: false })
+            .expect("explicit off");
+        add_device("second", vec![2]);
+        assert!(
+            !library
+                .sync_settings()
+                .expect("explicit off survives pairing")
+                .enabled
+        );
     }
 
     #[test]

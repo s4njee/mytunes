@@ -13,6 +13,7 @@ use mt_sync_client::device::{
 use mt_sync_client::identity::{ClientIdentity, parse_fingerprint};
 use mt_sync_client::{SyncClient, SyncError, part_path};
 use mt_sync_proto::wire::{BeginRequest, PairRequest};
+use mt_sync_server::progress::SyncStage;
 use mt_sync_server::{ServerConfig, SyncServer};
 use uuid::Uuid;
 
@@ -205,6 +206,24 @@ async fn full_sync_publishes_albums_skips_duplicates_and_returns_plays() {
     );
     assert!(matches!(seen.last(), Some(SyncProgress::Complete)));
 
+    // The desktop saw the same sync from its side.
+    let desktop_view = server
+        .progress()
+        .borrow()
+        .clone()
+        .expect("desktop progress");
+    assert_eq!(desktop_view.stage, SyncStage::Complete);
+    assert_eq!((desktop_view.files_done, desktop_view.files_total), (3, 3));
+    assert_eq!(
+        (desktop_view.bytes_done, desktop_view.bytes_total),
+        (summary.downloaded_bytes, summary.downloaded_bytes)
+    );
+    assert_eq!(
+        (desktop_view.albums_done, desktop_view.albums_total),
+        (2, 2)
+    );
+    assert_eq!(desktop_view.current_title, None);
+
     assert_eq!(assert_consistent(&phone.db), 3);
     assert_eq!(
         count(&phone.db, "SELECT count(*) FROM sync_staged_tracks"),
@@ -353,6 +372,7 @@ async fn crash_after_staging_and_mid_download_then_removal_cleans_up() {
             schema_v: device::DEVICE_ROW_FORMAT,
             capacity_bytes: 100_000_000,
             free_bytes: 50_000_000,
+            audio_bytes: None,
             reserve_bytes: 0,
             track_count: 2,
             last_plan_id: None,
@@ -388,11 +408,14 @@ async fn crash_after_staging_and_mid_download_then_removal_cleans_up() {
             .path(),
     )
     .expect("read Delta");
-    std::fs::write(part_path(&destination), &full[..40_000]).expect("write a partial download");
+    let part = part_path(&destination);
+    assert!(part.starts_with(root.join("tmp/sync")));
+    std::fs::create_dir_all(part.parent().unwrap()).unwrap();
+    std::fs::write(&part, &full[..40_000]).expect("write a partial download");
     drop(db);
 
-    // After the crash: Beta's removal is applied, Delta isn't visible, Alpha plays.
-    assert_eq!(assert_consistent(&phone.db), 1);
+    // Between staging and commit, both previous tracks are still visible.
+    assert_eq!(assert_consistent(&phone.db), 2);
     assert_eq!(
         count(&phone.db, "SELECT count(*) FROM sync_staged_tracks"),
         1
@@ -421,6 +444,119 @@ async fn crash_after_staging_and_mid_download_then_removal_cleans_up() {
     server.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_replacement_commit_keeps_playlist_membership_and_removes_only_after_success() {
+    let desktop = desktop();
+    let (alpha, _) = add_track(&desktop, 1, "Alpha", 1, false);
+    let (beta, _) = add_track(&desktop, 2, "Beta", 1, false);
+    let (server, phone) = pair(&desktop).await;
+    let root = library_root(&phone.db);
+    let cancel = Arc::new(AtomicBool::new(false));
+    sync_device(
+        &phone.client,
+        &phone.db,
+        &root,
+        &phone.session,
+        cancel.clone(),
+        |_| {},
+    )
+    .await
+    .unwrap();
+
+    let db = mt_db::open_device(&phone.db).unwrap();
+    db.execute(
+        "INSERT INTO playlists (id,name,kind) VALUES ('local','My Playlist','manual')",
+        [],
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO playlist_items (playlist_id,position,track_id) VALUES ('local',0,?1)",
+        [alpha.to_string()],
+    )
+    .unwrap();
+    let old: String = db
+        .query_row(
+            "SELECT rel_path FROM tracks WHERE id = ?1",
+            [alpha.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    drop(db);
+
+    let source = mt_db::open_desktop(&desktop.db).unwrap();
+    let path: String = source
+        .query_row(
+            "SELECT file_path FROM tracks WHERE id = ?1",
+            [alpha.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let replacement = vec![77u8; 105_000];
+    std::fs::write(path, &replacement).unwrap();
+    source.execute(
+        "UPDATE tracks SET file_rev = 2, file_hash = ?2, size_bytes = ?3, title = 'New Alpha' WHERE id = ?1",
+        rusqlite::params![alpha.to_string(), blake3::hash(&replacement).as_bytes().as_slice(), replacement.len() as i64],
+    ).unwrap();
+    source
+        .execute(
+            "UPDATE tracks SET checked = 0 WHERE id = ?1",
+            [beta.to_string()],
+        )
+        .unwrap();
+    drop(source);
+
+    let cancel_early = cancel.clone();
+    let interrupted = sync_device(
+        &phone.client,
+        &phone.db,
+        &root,
+        &phone.session,
+        cancel.clone(),
+        |step| {
+            if matches!(step, SyncProgress::Planned { .. }) {
+                cancel_early.store(true, Ordering::Relaxed);
+            }
+        },
+    )
+    .await;
+    assert!(matches!(interrupted, Err(SyncError::Cancelled)));
+    assert_eq!(assert_consistent(&phone.db), 2);
+    assert!(root.join(&old).is_file());
+    let db = mt_db::open_device(&phone.db).unwrap();
+    let revision: i64 = db
+        .query_row(
+            "SELECT file_rev FROM tracks WHERE id = ?1",
+            [alpha.to_string()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(revision, 1);
+    drop(db);
+
+    cancel.store(false, Ordering::Relaxed);
+    let done = sync_device(
+        &phone.client,
+        &phone.db,
+        &root,
+        &phone.session,
+        cancel,
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!((done.added, done.removed), (1, 1));
+    assert_eq!(assert_consistent(&phone.db), 1);
+    assert!(!root.join(&old).exists());
+    let db = mt_db::open_device(&phone.db).unwrap();
+    let (revision, path): (i64, String) = db.query_row(
+        "SELECT t.file_rev, t.rel_path FROM playlist_items p JOIN tracks t ON t.id = p.track_id WHERE p.playlist_id = 'local'",
+        [], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).unwrap();
+    assert_eq!(revision, 2);
+    assert_eq!(std::fs::read(root.join(path)).unwrap(), replacement);
+    server.stop().await;
+}
+
 fn walk(dir: &Path) -> Vec<PathBuf> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
@@ -431,4 +567,194 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
         }
     }
     out
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn selected_playlists_commit_with_audio_and_preserve_local_lists() {
+    use mt_sync_server::music::{MusicMode, MusicSettings};
+    use mt_sync_server::store::DesktopStore;
+
+    let desk = desktop();
+    let (alpha, _) = add_track(&desk, 1, "Alpha", 1, false);
+    let (beta, _) = add_track(&desk, 3, "Beta", 1, false);
+    let desktop_db = mt_db::open_desktop(&desk.db).expect("desktop library");
+    desktop_db
+        .execute_batch(
+            "INSERT INTO playlists (id, name, kind) VALUES ('root', 'Mixes', 'folder');
+         INSERT INTO playlists (id, name, kind, parent_id) VALUES
+            ('favorites', 'Favorites', 'manual', 'root'),
+            ('other', 'Other', 'manual', 'root');",
+        )
+        .expect("desktop folders");
+    for (index, track) in [beta, alpha, beta].into_iter().enumerate() {
+        desktop_db
+            .execute(
+                "INSERT INTO playlist_items VALUES ('favorites', ?1, ?2)",
+                rusqlite::params![index as i64, track.to_string()],
+            )
+            .expect("playlist member");
+    }
+
+    let (server, phone) = pair(&desk).await;
+    let library = library_root(&phone.db);
+    let db = mt_db::open_device(&phone.db).expect("phone library");
+    db.execute(
+        "INSERT INTO playlists (id,name,kind)
+         VALUES ('sync-playlist:0:favorites', 'Local Favorites', 'manual')",
+        [],
+    )
+    .expect("local ID intentionally collides");
+    drop(db);
+    let cancel = Arc::new(AtomicBool::new(false));
+    sync_device(
+        &phone.client,
+        &phone.db,
+        &library,
+        &phone.session,
+        cancel.clone(),
+        |_| {},
+    )
+    .await
+    .expect("first sync");
+    let db = mt_db::open_device(&phone.db).expect("reopen phone library");
+    let favorite: String = db
+        .query_row(
+            "SELECT local_id FROM sync_playlist_ids WHERE remote_id = 'favorites'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("remote playlist mapping");
+    assert_ne!(favorite, "sync-playlist:0:favorites");
+    let names_and_members = |db: &rusqlite::Connection| -> (String, Vec<String>) {
+        let name = db
+            .query_row(
+                "SELECT name FROM playlists WHERE id = ?1",
+                [&favorite],
+                |row| row.get(0),
+            )
+            .expect("synced playlist name");
+        let members = db
+            .prepare("SELECT track_id FROM playlist_items WHERE playlist_id = ?1 ORDER BY position")
+            .expect("members query")
+            .query_map([&favorite], |row| row.get(0))
+            .expect("members")
+            .collect::<rusqlite::Result<_>>()
+            .expect("member IDs");
+        (name, members)
+    };
+    assert_eq!(
+        names_and_members(&db),
+        (
+            "Favorites".into(),
+            vec![beta.to_string(), alpha.to_string(), beta.to_string()]
+        )
+    );
+    db.execute(
+        "UPDATE playlists SET parent_id = (SELECT local_id FROM sync_playlist_ids WHERE remote_id='root')
+         WHERE id = 'sync-playlist:0:favorites'", [],
+    ).expect("move local playlist under the synced folder");
+    db.execute(
+        "INSERT INTO playlist_items VALUES ('sync-playlist:0:favorites', 0, ?1)",
+        [alpha.to_string()],
+    )
+    .expect("local entry");
+    drop(db);
+
+    let store = DesktopStore::open(&desk.db).expect("desktop sync store");
+    let mut selection = MusicSettings {
+        mode: MusicMode::Selected,
+        playlists: vec!["favorites".into()],
+        ..MusicSettings::default()
+    };
+    store
+        .save_music(phone.session.device_id, selection.clone())
+        .expect("select Favorites");
+    desktop_db
+        .execute(
+            "UPDATE playlists SET name = 'New Favorites' WHERE id = 'favorites'",
+            [],
+        )
+        .expect("rename playlist");
+    desktop_db
+        .execute(
+            "UPDATE tracks SET checked = 0 WHERE id = ?1",
+            [beta.to_string()],
+        )
+        .expect("deselect Beta");
+    let stop = cancel.clone();
+    let interrupted = sync_device(
+        &phone.client,
+        &phone.db,
+        &library,
+        &phone.session,
+        cancel.clone(),
+        |update| {
+            if matches!(update, SyncProgress::Planned { .. }) {
+                stop.store(true, Ordering::Relaxed);
+            }
+        },
+    )
+    .await;
+    assert!(matches!(interrupted, Err(SyncError::Cancelled)));
+    let old = mt_db::open_device(&phone.db).expect("old library");
+    assert_eq!(names_and_members(&old).0, "Favorites");
+    assert_eq!(names_and_members(&old).1.len(), 3);
+    assert_eq!(assert_consistent(&phone.db), 2);
+    drop(old);
+
+    cancel.store(false, Ordering::Relaxed);
+    sync_device(
+        &phone.client,
+        &phone.db,
+        &library,
+        &phone.session,
+        cancel.clone(),
+        |_| {},
+    )
+    .await
+    .expect("commit selected playlists");
+    let db = mt_db::open_device(&phone.db).expect("committed library");
+    assert_eq!(
+        names_and_members(&db),
+        ("New Favorites".into(), vec![alpha.to_string()])
+    );
+    assert_eq!(assert_consistent(&phone.db), 1);
+    assert_eq!(
+        count(&phone.db, "SELECT count(*) FROM sync_playlist_ids"),
+        2
+    );
+    drop(db);
+
+    // Selecting tracks by artist without selecting a playlist removes only
+    // owned playlists. The local child and its membership survive.
+    selection.playlists.clear();
+    selection.artists.push("Artist".into());
+    store
+        .save_music(phone.session.device_id, selection)
+        .expect("artist only");
+    sync_device(
+        &phone.client,
+        &phone.db,
+        &library,
+        &phone.session,
+        cancel,
+        |_| {},
+    )
+    .await
+    .expect("remove synced lists");
+    let db = mt_db::open_device(&phone.db).expect("local only");
+    let (name, parent, track): (String, Option<String>, String) = db.query_row(
+        "SELECT p.name, p.parent_id, i.track_id FROM playlists p JOIN playlist_items i ON p.id=i.playlist_id",
+        [], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    ).expect("local playlist survived");
+    assert_eq!(
+        (name, parent, track),
+        ("Local Favorites".into(), None, alpha.to_string())
+    );
+    assert_eq!(
+        count(&phone.db, "SELECT count(*) FROM sync_playlist_ids"),
+        0
+    );
+    assert_eq!(count(&phone.db, "SELECT count(*) FROM playlists"), 1);
+    server.stop().await;
 }

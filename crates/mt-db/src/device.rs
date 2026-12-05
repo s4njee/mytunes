@@ -15,6 +15,8 @@ const DEVICE_SCHEMA: Schema = Schema {
     migrations: &[
         (1, include_str!("../migrations/device/V1.sql")),
         (2, include_str!("../migrations/device/V2.sql")),
+        (3, include_str!("../migrations/device/V3.sql")),
+        (4, include_str!("../migrations/device/V4.sql")),
     ],
 };
 
@@ -147,11 +149,21 @@ impl<'db> DeviceStore<'db> {
         // One bound value avoids SQLite's parameter limit on large batches.
         let hex_ids: Vec<_> = ids.iter().map(|id| id.simple().to_string()).collect();
         let count = self.db.execute(
-            "UPDATE events SET acked = 1
+            "UPDATE events SET acked = 1,
+                 acknowledged_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
              WHERE acked = 0 AND event_id IN (SELECT unhex(value) FROM json_each(?1))",
             [serde_json::to_string(&hex_ids)?],
         )?;
         Ok(count)
+    }
+
+    /// Removes receipts at least 30 days after their first acknowledgement.
+    pub fn prune_events(&self) -> Result<usize, DeviceStoreError> {
+        Ok(self.db.execute(
+            "DELETE FROM events WHERE acked = 1
+                AND acknowledged_at <= CAST(unixepoch('subsec') * 1000 AS INTEGER) - 2592000000",
+            [],
+        )?)
     }
 
     /// Reads one state key. A stored JSON null is distinct from a missing key.

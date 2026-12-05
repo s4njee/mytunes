@@ -1,0 +1,68 @@
+# M4 physical Wi-Fi exit run
+
+This test needs a physical phone on a 5 GHz Wi-Fi network. The Android emulator
+and the loopback transfer benchmark are useful checks, but neither qualifies
+as this run. The transfer benchmark's opaque payloads cannot verify playback.
+
+1. Generate a fresh test library in an empty scratch directory.
+   ```sh
+   python3 apps/desktop/e2e/m4-wifi-fixture.py /path/to/empty/m4-fixture
+   ```
+   Expect 2,000 playable WAVs and about 10 GB. Use an isolated desktop library
+   and a fresh test install of MyTunes Pod so real libraries stay intact. Import
+   the fixture folder as linked files. Verify the isolated library has no
+   previously paired devices.
+2. Record the desktop OS, phone model and OS, and the phone's 5 GHz connection.
+   Use a 5 GHz-only SSID or confirm the phone's band in its Wi-Fi or router
+   diagnostics. Open **Pair a Phone** on the desktop and scan its QR from
+   MyTunes Pod.
+3. Time the first sync from **Sync Now** through **Sync complete**. Confirm the
+   phone has 2,000 tracks and took less than 15 minutes. Play one of the fixture
+   tracks to confirm playback. Its quiet tone lasts about 28 seconds.
+4. Without changing the library selection or files, time a second sync started
+   from MyTunes Pod's **Sync with** row. It must add and remove zero songs and
+   finish in under 10 seconds.
+5. Play a fixture track for at least 15 seconds, then sync again. Check that
+   the desktop shows one new counted play and an updated Last Played time.
+   Syncing again should not count that play twice.
+
+For the separate iOS permission check in E9.S2, use a test install. Deny
+camera access on its first prompt and confirm the recovery screen opens the
+app's Settings. Enable camera access, retry, and scan a QR. Deny Local Network
+on its first prompt, verify the pairing recovery screen points to Settings,
+enable Local Network, then scan a fresh QR and confirm pairing succeeds.
+
+Fixture preparation, 2026-12-05. All 2,000 files decoded as 44.1 kHz, 16-bit
+stereo PCM with distinct content hashes. MyTunes imported all 2,000 tracks in
+200 albums without errors or duplicates. The linked files total 10,000,272,000
+bytes. The isolated library has no paired devices. This is preparation evidence
+only and does not include physical transfer timings.
+
+| Evidence | Observed result |
+| --- | --- |
+| Hardware, OS and 5 GHz link | Not run |
+| First sync, track count, and elapsed time | Not run |
+| Playback | Not run |
+| Unchanged sync elapsed time and files added/removed | Not run |
+| Desktop play count and Last Played after resync | Not run |
+| iOS camera and Local Network denial and recovery | Not run |
+
+## Native loopback rehearsal
+
+This optional diagnostic imports the same 2,000 WAVs into a new desktop
+database and runs the phone's Rust sync and playback code. Point `TMPDIR` at
+scratch storage with at least 11 GB free and use a CPAL output (the ALSA null
+device used by Linux CI also works). The test does not modify either app's
+normal data and does not qualify as the physical run above.
+
+```sh
+MYTUNES_M4_FIXTURE_DIR=/path/to/m4-fixture \
+  cargo test --locked -p mt_ffi --lib m4_playable_fixture_native_loopback_rehearsal \
+  -- --ignored --nocapture
+```
+
+2026-12-05, Linux debug build with a private ALSA null output. The first native
+loopback sync committed all 2,000 tracks and 10,000,272,000 bytes in 246.562 s.
+The unchanged sync took 0.574 s and transferred no files. Playback of a
+synced WAV produced one desktop play and Last Played. The following sync
+did not count it again. These are loopback timings, not Wi-Fi measurements.

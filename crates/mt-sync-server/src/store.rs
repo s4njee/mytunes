@@ -8,11 +8,20 @@ use std::sync::Mutex;
 
 use mt_sync_proto::TrackKey;
 use mt_sync_proto::events::{ApplyReport, Event, TrackStats, apply_events};
+use mt_sync_proto::have::HaveEntry;
 use mt_sync_proto::plan::{LibraryTrack, TrackStatus};
-use mt_sync_proto::wire::PairRequest;
+use mt_sync_proto::wire::{PairRequest, WirePlaylist};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Map, Value};
 use uuid::Uuid;
+
+use crate::music::{
+    DeviceMusic, MusicChoice, MusicChoices, MusicEstimate, MusicMode, MusicSettings,
+    StorageSnapshot, estimate,
+};
+
+const GROUP_ARTIST: &str = "CASE WHEN compilation THEN 'Various Artists'
+    ELSE coalesce(nullif(album_artist, ''), nullif(artist, ''), '') END";
 
 /// Store errors.
 #[derive(Debug, thiserror::Error)]
@@ -23,6 +32,12 @@ pub enum StoreError {
     /// A query failed.
     #[error("query: {0}")]
     Sql(#[from] rusqlite::Error),
+    /// The phone is no longer paired.
+    #[error("phone not found")]
+    DeviceMissing,
+    /// Sync selection settings could not be decoded, or exceed valid bounds.
+    #[error("invalid music preferences")]
+    MusicSettings,
 }
 
 type Result<T> = std::result::Result<T, StoreError>;
@@ -51,6 +66,16 @@ pub struct LibraryRow {
     pub artwork_id: Option<String>,
 }
 
+/// A frozen copy of the selection and its desktop objects.
+pub struct SyncLibrary {
+    /// Saved settings applicable to this device.
+    pub settings: MusicSettings,
+    /// Rows for the transfer planner.
+    pub tracks: Vec<LibraryRow>,
+    /// Playlists to publish once the transfer completes. None is manual mode.
+    pub playlists: Option<Vec<WirePlaylist>>,
+}
+
 /// Result of looking up a file to serve.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileLookup {
@@ -62,6 +87,10 @@ pub enum FileLookup {
         size: u64,
         /// blake3 hex.
         hash_hex: String,
+        /// Track title and artist, for the desktop's sync view.
+        title: Option<String>,
+        /// See `title`.
+        artist: Option<String>,
     },
     /// The track exists at a different revision.
     WrongRevision,
@@ -156,7 +185,7 @@ impl DesktopStore {
         let row: Option<(String, String)> = self
             .db()
             .query_row(
-                "SELECT id, name FROM devices WHERE cert_fingerprint = ?1",
+                "SELECT id, name FROM devices WHERE cert_fingerprint = ?1 ORDER BY rowid LIMIT 1",
                 [fingerprint.as_slice()],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -169,7 +198,8 @@ impl DesktopStore {
         }))
     }
 
-    /// Registers a phone, or re-registers it with a new certificate.
+    /// Registers a phone or updates its existing record when it presents the
+    /// same certificate on a new QR. Its selection and past sync stay intact.
     ///
     /// # Errors
     ///
@@ -179,15 +209,28 @@ impl DesktopStore {
         request: &PairRequest,
         fingerprint: &[u8; 32],
         now_ms: i64,
-    ) -> Result<()> {
-        self.db().execute(
+    ) -> Result<Uuid> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let known_id: Option<String> = tx
+            .query_row(
+                "SELECT id FROM devices WHERE cert_fingerprint = ?1 ORDER BY rowid LIMIT 1",
+                [fingerprint.as_slice()],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let id = known_id
+            .as_deref()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .unwrap_or(request.device_id);
+        tx.execute(
             "INSERT INTO devices (id, name, model, platform, cert_fingerprint, paired_at, sync_mode)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'all')
              ON CONFLICT (id) DO UPDATE SET name = excluded.name, model = excluded.model,
                  platform = excluded.platform, cert_fingerprint = excluded.cert_fingerprint,
                  paired_at = excluded.paired_at",
             params![
-                request.device_id.to_string(),
+                id.to_string(),
                 request.device_name,
                 request.model,
                 request.platform,
@@ -195,105 +238,92 @@ impl DesktopStore {
                 now_ms
             ],
         )?;
-        Ok(())
+        tx.commit()?;
+        Ok(id)
     }
 
-    /// Every library track, marked selected per the device's sync settings.
-    ///
-    /// Sync mode `all` selects checked tracks. Files flagged missing, or not yet
-    /// hashed, are reported as incomplete so the planner never sends them.
+    /// Preferences and planner rows from the same library read.
     ///
     /// # Errors
     ///
-    /// [`StoreError::Sql`] on database failure.
-    pub fn library(&self, device: Uuid) -> Result<Vec<LibraryRow>> {
-        let db = self.db();
-        let mode: Option<String> = db
-            .query_row(
-                "SELECT sync_mode FROM devices WHERE id = ?1",
-                [device.to_string()],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let all = mode.as_deref() == Some("all");
-        let mut statement = db.prepare(
-            "SELECT id, file_rev, size_bytes, file_hash, file_path, missing, checked,
-                    CASE WHEN compilation THEN 'Various Artists'
-                         ELSE coalesce(nullif(album_artist, ''), nullif(artist, ''), '') END,
-                    album, disc_no, track_no, artwork_id
-             FROM tracks",
-        )?;
-        let rows = statement.query_map([], |r| {
-            let id: String = r.get(0)?;
-            let file_rev: i64 = r.get(1)?;
-            let size: Option<i64> = r.get(2)?;
-            let hash: Option<Vec<u8>> = r.get(3)?;
-            let path: String = r.get(4)?;
-            let missing: bool = r.get(5)?;
-            let checked: bool = r.get(6)?;
-            let artist: String = r.get(7)?;
-            let album: Option<String> = r.get(8)?;
-            let disc: Option<i64> = r.get(9)?;
-            let track_no: Option<i64> = r.get(10)?;
-            let artwork_id: Option<String> = r.get(11)?;
-            Ok((
-                id, file_rev, size, hash, path, missing, checked, artist, album, disc, track_no,
-                artwork_id,
-            ))
-        })?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (
-                id,
-                file_rev,
-                size,
-                hash,
-                path,
-                missing,
-                checked,
-                artist,
-                album,
-                disc,
-                track_no,
-                artwork_id,
-            ) = row?;
-            let Ok(uuid) = Uuid::parse_str(&id) else {
-                continue;
-            };
-            let hash_ok = hash.as_ref().is_some_and(|h| h.len() == 32);
-            let album_key = match album.filter(|a| !a.trim().is_empty()) {
-                Some(album) => format!("{artist}\u{1f}{album}"),
-                None => format!("\u{1f}single\u{1f}{id}"),
-            };
-            let extension = Path::new(&path)
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("bin")
-                .to_ascii_lowercase();
-            out.push(LibraryRow {
-                track: LibraryTrack {
-                    track: *uuid.as_bytes(),
-                    file_rev: u32::try_from(file_rev).unwrap_or(u32::MAX),
-                    size: size.and_then(|s| u64::try_from(s).ok()).unwrap_or(0),
-                    selected: all && checked,
-                    status: if missing || !hash_ok {
-                        TrackStatus::Incomplete
-                    } else {
-                        TrackStatus::Ok
-                    },
-                    album_key,
-                    priority: 0,
-                    disc: disc.and_then(|d| u32::try_from(d).ok()).unwrap_or(0),
-                    track_no: track_no.and_then(|t| u32::try_from(t).ok()).unwrap_or(0),
-                    content: hash.as_deref().and_then(|h| <[u8; 32]>::try_from(h).ok()),
-                },
-                hash_hex: hash.map(|h| crate::identity::hex(&h)).unwrap_or_default(),
-                extension,
-                id,
-                artwork_id,
-            });
+    /// Missing phone, invalid preferences, or a library query failure.
+    pub fn library(&self, device: Uuid) -> Result<SyncLibrary> {
+        let mut db = self.db();
+        let read = db.transaction()?;
+        let settings = read_music(&read, device)?;
+        let tracks = library_for_music(&read, &settings)?;
+        let playlists = playlist_manifest(&read, &settings)?;
+        Ok(SyncLibrary {
+            settings,
+            tracks,
+            playlists,
+        })
+    }
+
+    /// Music preferences for a paired phone.
+    ///
+    /// # Errors
+    ///
+    /// Missing phone, invalid preferences, or a library query failure.
+    pub fn music_settings(&self, device: Uuid) -> Result<MusicSettings> {
+        read_music(&self.db(), device)
+    }
+
+    /// Gets the Music tab from a consistent snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Missing phone, invalid preferences, or a library query failure.
+    pub fn device_music(&self, device: Uuid) -> Result<DeviceMusic> {
+        let mut db = self.db();
+        let read = db.transaction()?;
+        let settings = read_music(&read, device)?;
+        let result = DeviceMusic {
+            choices: music_choices(&read)?,
+            estimate: music_estimate(&read, device, &settings)?,
+            settings,
+        };
+        Ok(result)
+    }
+
+    /// Reads the current music policy and projects the saved selection.
+    ///
+    /// # Errors
+    ///
+    /// Missing phone or unreadable library/settings.
+    pub fn estimate_music(&self, device: Uuid) -> Result<(MusicSettings, Option<MusicEstimate>)> {
+        let mut db = self.db();
+        let read = db.transaction()?;
+        let settings = read_music(&read, device)?;
+        let estimate = music_estimate(&read, device, &settings)?;
+        Ok((settings, estimate))
+    }
+
+    /// Saves the preferences and returns their new projective estimate.
+    ///
+    /// # Errors
+    ///
+    /// Missing phone, invalid preferences, or a library write failure.
+    pub fn save_music(
+        &self,
+        device: Uuid,
+        mut settings: MusicSettings,
+    ) -> Result<Option<MusicEstimate>> {
+        settings.normalize();
+        let reserve = i64::try_from(settings.reserve_bytes.unwrap_or(0))
+            .map_err(|_| StoreError::MusicSettings)?;
+        let json = serde_json::to_string(&settings).map_err(|_| StoreError::MusicSettings)?;
+        let mut db = self.db();
+        let tx = db.transaction()?;
+        if tx.execute(
+            "UPDATE devices SET sync_mode = ?2, sync_selection = ?3, reserve_free_bytes = ?4 WHERE id = ?1",
+            params![device.to_string(), settings.mode.key(), json, reserve],
+        )? != 1 {
+            return Err(StoreError::DeviceMissing);
         }
-        Ok(out)
+        let estimate = music_estimate(&tx, device, &settings)?;
+        tx.commit()?;
+        Ok(estimate)
     }
 
     /// Resolves a file by track id and revision. Ids come from the request, so
@@ -303,23 +333,47 @@ impl DesktopStore {
     ///
     /// [`StoreError::Sql`] on database failure.
     pub fn file(&self, track: &str, file_rev: u32) -> Result<FileLookup> {
-        /// Path, revision, size, blake3 and the missing flag of one track.
-        type FileRow = (String, i64, Option<i64>, Option<Vec<u8>>, bool);
+        /// Path, revision, size, blake3, the missing flag, title and artist of one track.
+        type FileRow = (
+            String,
+            i64,
+            Option<i64>,
+            Option<Vec<u8>>,
+            bool,
+            Option<String>,
+            Option<String>,
+        );
         let row: Option<FileRow> = self
             .db()
             .query_row(
-                "SELECT file_path, file_rev, size_bytes, file_hash, missing FROM tracks WHERE id = ?1",
+                "SELECT file_path, file_rev, size_bytes, file_hash, missing, title,
+                        coalesce(nullif(artist, ''), nullif(album_artist, ''))
+                 FROM tracks WHERE id = ?1",
                 [track],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                |r| {
+                    Ok((
+                        r.get(0)?,
+                        r.get(1)?,
+                        r.get(2)?,
+                        r.get(3)?,
+                        r.get(4)?,
+                        r.get(5)?,
+                        r.get(6)?,
+                    ))
+                },
             )
             .optional()?;
         Ok(match row {
             Some((_, rev, ..)) if i64::from(file_rev) != rev => FileLookup::WrongRevision,
-            Some((path, _, Some(size), Some(hash), false)) if hash.len() == 32 && size >= 0 => {
+            Some((path, _, Some(size), Some(hash), false, title, artist))
+                if hash.len() == 32 && size >= 0 =>
+            {
                 FileLookup::Found {
                     path: PathBuf::from(path),
                     size: size as u64,
                     hash_hex: crate::identity::hex(&hash),
+                    title,
+                    artist,
                 }
             }
             _ => FileLookup::Missing,
@@ -530,19 +584,34 @@ impl DesktopStore {
         Ok(())
     }
 
-    /// Finishes a sync: forgets removed tracks and records the phone's storage.
+    /// Stores the real on-device figures together when a sync begins, even
+    /// if copying never reaches commit.
     ///
     /// # Errors
     ///
     /// [`StoreError::Sql`] on database failure.
-    pub fn finish_sync(
+    pub fn report_storage(
         &self,
         device: Uuid,
-        removed: &[String],
-        free_bytes: u64,
-        capacity_bytes: u64,
-        now_ms: i64,
+        capacity: i64,
+        free: i64,
+        audio: Option<i64>,
+        reserve: i64,
     ) -> Result<()> {
+        self.db().execute(
+            "UPDATE devices SET capacity_bytes = ?2, free_bytes = ?3,
+             audio_bytes = ?4, reported_reserve_bytes = ?5 WHERE id = ?1",
+            params![device.to_string(), capacity, free, audio, reserve],
+        )?;
+        Ok(())
+    }
+
+    /// Finishes a sync: forgets removed tracks and records when it finished.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Sql`] on database failure.
+    pub fn finish_sync(&self, device: Uuid, removed: &[String], now_ms: i64) -> Result<()> {
         let mut db = self.db();
         let tx = db.transaction()?;
         {
@@ -554,10 +623,380 @@ impl DesktopStore {
             }
         }
         tx.execute(
-            "UPDATE devices SET last_sync_at = ?2, free_bytes = ?3, capacity_bytes = ?4 WHERE id = ?1",
-            params![device.to_string(), now_ms, free_bytes as i64, capacity_bytes as i64],
+            "UPDATE devices SET last_sync_at = ?2 WHERE id = ?1",
+            params![device.to_string(), now_ms],
         )?;
         tx.commit()?;
         Ok(())
     }
+}
+
+fn playlist_manifest(
+    db: &Connection,
+    settings: &MusicSettings,
+) -> Result<Option<Vec<WirePlaylist>>> {
+    if settings.mode == MusicMode::Manual {
+        return Ok(None);
+    }
+    let mut entries = db
+        .prepare(
+            "SELECT id, name, kind, parent_id, sort_order FROM playlists
+         ORDER BY sort_order, name COLLATE NOCASE, id",
+        )?
+        .query_map([], |row| {
+            Ok(WirePlaylist {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                kind: row.get(2)?,
+                parent_id: row.get(3)?,
+                sort_order: row.get(4)?,
+                tracks: Vec::new(),
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let parents: HashMap<String, Option<String>> = entries
+        .iter()
+        .filter(|playlist| playlist.kind == "folder")
+        .map(|playlist| (playlist.id.clone(), playlist.parent_id.clone()))
+        .collect();
+
+    // Include the ancestors of chosen playlists, but not their unchosen
+    // siblings. Folder selectors are reserved for desktop use.
+    let mut chosen = HashSet::new();
+    if settings.mode == MusicMode::Selected {
+        let selected: HashSet<_> = settings.playlists.iter().map(String::as_str).collect();
+        for playlist in entries
+            .iter()
+            .filter(|p| p.kind != "folder" && selected.contains(p.id.as_str()))
+        {
+            chosen.insert(playlist.id.clone());
+            let mut ancestor = playlist.parent_id.as_deref();
+            while let Some(folder) = ancestor {
+                let Some(parent) = parents.get(folder) else {
+                    break;
+                };
+                if !chosen.insert(folder.to_owned()) {
+                    break;
+                }
+                ancestor = parent.as_deref();
+            }
+        }
+        entries.retain(|p| chosen.contains(&p.id));
+    }
+    let mut contents = db.prepare_cached(
+        "SELECT track_id FROM playlist_items WHERE playlist_id = ?1 ORDER BY position",
+    )?;
+    for entry in &mut entries {
+        // A malformed desktop parent chain must not build a loop on the Pod.
+        let mut seen = HashSet::from([entry.id.as_str()]);
+        let mut ancestor = entry.parent_id.as_deref();
+        let mut valid = true;
+        while let Some(folder) = ancestor {
+            let Some(parent) = parents.get(folder) else {
+                valid = false;
+                break;
+            };
+            if !seen.insert(folder) {
+                valid = false;
+                break;
+            }
+            ancestor = parent.as_deref();
+        }
+        if !valid {
+            entry.parent_id = None;
+        }
+        if entry.kind != "folder" {
+            entry.tracks = contents
+                .query_map([&entry.id], |row| row.get::<_, String>(0))?
+                .filter_map(|track| match track {
+                    Ok(id) => Uuid::parse_str(&id).ok().map(Ok),
+                    Err(error) => Some(Err(error)),
+                })
+                .collect::<rusqlite::Result<_>>()?;
+        }
+    }
+    Ok(Some(entries))
+}
+
+fn read_music(db: &Connection, id: Uuid) -> Result<MusicSettings> {
+    let (mode, json, reserve): (String, Option<String>, i64) = db
+        .query_row(
+            "SELECT sync_mode, sync_selection, reserve_free_bytes FROM devices WHERE id = ?1",
+            [id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?
+        .ok_or(StoreError::DeviceMissing)?;
+    let mut settings: MusicSettings = match json.as_deref() {
+        None | Some("null") => MusicSettings::default(),
+        Some(raw) => serde_json::from_str(raw).map_err(|_| StoreError::MusicSettings)?,
+    };
+    settings.mode = match mode.as_str() {
+        "all" => MusicMode::All,
+        "selected" => MusicMode::Selected,
+        "manual" => MusicMode::Manual,
+        _ => return Err(StoreError::MusicSettings),
+    };
+    if settings.reserve_bytes.is_none() && reserve > 0 {
+        settings.reserve_bytes = Some(reserve as u64);
+    }
+    Ok(settings)
+}
+
+fn album_key(artist: &str, title: &str, year: Option<i64>, compilation: bool) -> String {
+    // Escaped components don't collide, while tag text still sorts before the
+    // year and compilation tie-breakers in the transfer planner.
+    serde_json::json!([artist, title, year, compilation]).to_string()
+}
+
+fn music_choices(db: &Connection) -> Result<MusicChoices> {
+    let labels = |sql: &str| -> rusqlite::Result<Vec<MusicChoice>> {
+        db.prepare(sql)?
+            .query_map([], |row| {
+                let label: String = row.get(0)?;
+                Ok(MusicChoice {
+                    id: label.clone(),
+                    label,
+                })
+            })?
+            .collect()
+    };
+    let playlists = db.prepare(
+        "SELECT id, name FROM playlists WHERE kind <> 'folder' ORDER BY name COLLATE NOCASE, id"
+    )?.query_map([], |row| Ok(MusicChoice { id: row.get(0)?, label: row.get(1)? }))?
+        .collect::<rusqlite::Result<_>>()?;
+    let albums = db
+        .prepare(&format!(
+            "SELECT DISTINCT {GROUP_ARTIST} AS group_artist, album, year, compilation
+         FROM tracks WHERE trim(album) <> ''
+         ORDER BY album COLLATE NOCASE, group_artist COLLATE NOCASE, year, compilation"
+        ))?
+        .query_map([], |row| {
+            let artist: String = row.get(0)?;
+            let title: String = row.get(1)?;
+            let year: Option<i64> = row.get(2)?;
+            let compilation: bool = row.get(3)?;
+            let mut label = title.clone();
+            if !artist.is_empty() {
+                label.push_str(&format!(" — {artist}"));
+            }
+            if let Some(year) = year {
+                label.push_str(&format!(" ({year})"));
+            }
+            Ok(MusicChoice {
+                id: album_key(&artist, &title, year, compilation),
+                label,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let artists = labels(
+        "SELECT DISTINCT artist FROM tracks WHERE trim(artist) <> '' ORDER BY artist COLLATE NOCASE, artist",
+    )?;
+    let genres = labels(
+        "SELECT DISTINCT genre FROM tracks WHERE trim(genre) <> '' ORDER BY genre COLLATE NOCASE, genre",
+    )?;
+    Ok(MusicChoices {
+        playlists,
+        artists,
+        albums,
+        genres,
+    })
+}
+
+fn music_estimate(
+    db: &Connection,
+    device: Uuid,
+    settings: &MusicSettings,
+) -> Result<Option<MusicEstimate>> {
+    let report: (Option<i64>, Option<i64>, Option<i64>, Option<i64>) = db.query_row(
+        "SELECT capacity_bytes, free_bytes, audio_bytes, reported_reserve_bytes FROM devices WHERE id = ?1",
+        [device.to_string()],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )?;
+    let (Some(capacity), Some(free), audio, reserve) = report else {
+        return Ok(None);
+    };
+    if capacity <= 0 {
+        return Ok(None);
+    }
+    let rows = library_for_music(db, settings)?;
+    let available = rows.into_iter().map(|row| row.track).collect::<Vec<_>>();
+    let stored = db
+        .prepare("SELECT track_id, file_rev FROM device_tracks WHERE device_id = ?1")?
+        .query_map([device.to_string()], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let have: Vec<_> = stored
+        .into_iter()
+        .filter_map(|(id, revision)| {
+            Some(HaveEntry {
+                track: *Uuid::parse_str(&id).ok()?.as_bytes(),
+                file_rev: u32::try_from(revision).ok()?,
+            })
+        })
+        .collect();
+    let capacity = capacity as u64;
+    let free = free.clamp(0, capacity as i64) as u64;
+    let audio = audio
+        .map_or_else(
+            || {
+                let revisions: HashMap<_, _> = have
+                    .iter()
+                    .map(|entry| (entry.track, entry.file_rev))
+                    .collect();
+                available
+                    .iter()
+                    .filter(|row| revisions.get(&row.track) == Some(&row.file_rev))
+                    .fold(0u64, |size, row| size.saturating_add(row.size))
+            },
+            |bytes| bytes.max(0) as u64,
+        )
+        .min(capacity - free);
+    let reserve = reserve.map_or(1_000_000_000u64.min(capacity / 10), |bytes| {
+        bytes.max(0) as u64
+    });
+    Ok(Some(estimate(
+        &available,
+        settings,
+        have,
+        StorageSnapshot {
+            capacity,
+            free,
+            audio,
+            reserve,
+        },
+    )))
+}
+
+fn library_for_music(db: &Connection, settings: &MusicSettings) -> Result<Vec<LibraryRow>> {
+    let playlist_ids =
+        serde_json::to_string(&settings.playlists).map_err(|_| StoreError::MusicSettings)?;
+    let members: HashSet<String> =
+        if settings.mode == MusicMode::Selected && !settings.playlists.is_empty() {
+            let mut query = db.prepare(
+                "SELECT DISTINCT items.track_id FROM playlist_items items
+                 JOIN json_each(?1) chosen ON chosen.value = items.playlist_id",
+            )?;
+            query
+                .query_map([playlist_ids], |row| row.get(0))?
+                .collect::<std::result::Result<_, _>>()?
+        } else {
+            HashSet::new()
+        };
+    let artists: HashSet<&str> = settings.artists.iter().map(String::as_str).collect();
+    let albums: HashSet<&str> = settings.albums.iter().map(String::as_str).collect();
+    let genres: HashSet<&str> = settings.genres.iter().map(String::as_str).collect();
+    let mut statement = db.prepare(&format!(
+        "SELECT id, file_rev, size_bytes, file_hash, file_path, missing, checked,
+                    {GROUP_ARTIST}, album, disc_no, track_no, artwork_id,
+                    artist, genre, year, compilation FROM tracks"
+    ))?;
+    let rows = statement.query_map([], |r| {
+        let id: String = r.get(0)?;
+        let file_rev: i64 = r.get(1)?;
+        let size: Option<i64> = r.get(2)?;
+        let hash: Option<Vec<u8>> = r.get(3)?;
+        let path: String = r.get(4)?;
+        let missing: bool = r.get(5)?;
+        let checked: bool = r.get(6)?;
+        let artist: String = r.get(7)?;
+        let album: Option<String> = r.get(8)?;
+        let disc: Option<i64> = r.get(9)?;
+        let track_no: Option<i64> = r.get(10)?;
+        let artwork_id: Option<String> = r.get(11)?;
+        let credited_artist: Option<String> = r.get(12)?;
+        let genre: Option<String> = r.get(13)?;
+        let year: Option<i64> = r.get(14)?;
+        let compilation: bool = r.get(15)?;
+        Ok((
+            id,
+            file_rev,
+            size,
+            hash,
+            path,
+            missing,
+            checked,
+            artist,
+            album,
+            disc,
+            track_no,
+            artwork_id,
+            credited_artist,
+            genre,
+            year,
+            compilation,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (
+            id,
+            file_rev,
+            size,
+            hash,
+            path,
+            missing,
+            checked,
+            artist,
+            album,
+            disc,
+            track_no,
+            artwork_id,
+            credited_artist,
+            genre,
+            year,
+            compilation,
+        ) = row?;
+        let Ok(uuid) = Uuid::parse_str(&id) else {
+            continue;
+        };
+        let hash_ok = hash.as_ref().is_some_and(|h| h.len() == 32);
+        let album_id = album
+            .as_deref()
+            .filter(|name| !name.trim().is_empty())
+            .map(|album| album_key(&artist, album, year, compilation));
+        let selected = (!settings.only_checked || checked)
+            && match settings.mode {
+                MusicMode::All => true,
+                MusicMode::Selected => {
+                    members.contains(&id)
+                        || credited_artist
+                            .as_deref()
+                            .is_some_and(|artist| artists.contains(artist))
+                        || album_id.as_deref().is_some_and(|id| albums.contains(id))
+                        || genre.as_deref().is_some_and(|genre| genres.contains(genre))
+                }
+                MusicMode::Manual => false,
+            };
+        let album_key = album_id.unwrap_or_else(|| format!("single:{id}"));
+        let extension = Path::new(&path)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("bin")
+            .to_ascii_lowercase();
+        out.push(LibraryRow {
+            track: LibraryTrack {
+                track: *uuid.as_bytes(),
+                file_rev: u32::try_from(file_rev).unwrap_or(u32::MAX),
+                size: size.and_then(|s| u64::try_from(s).ok()).unwrap_or(0),
+                selected,
+                status: if missing || !hash_ok {
+                    TrackStatus::Incomplete
+                } else {
+                    TrackStatus::Ok
+                },
+                album_key,
+                priority: 0,
+                disc: disc.and_then(|d| u32::try_from(d).ok()).unwrap_or(0),
+                track_no: track_no.and_then(|t| u32::try_from(t).ok()).unwrap_or(0),
+                content: hash.as_deref().and_then(|h| <[u8; 32]>::try_from(h).ok()),
+            },
+            hash_hex: hash.map(|h| crate::identity::hex(&h)).unwrap_or_default(),
+            extension,
+            id,
+            artwork_id,
+        });
+    }
+    Ok(out)
 }

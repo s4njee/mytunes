@@ -2,12 +2,11 @@
 
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use flutter_rust_bridge::frb;
-use mt_audio::Player;
 use mt_db::device::{DeviceEvent, DeviceEventKind, DeviceStore};
 use rusqlite::{Connection, Params, Row, params};
 
@@ -22,17 +21,29 @@ pub(super) const ALBUM_ARTIST: &str = "CASE WHEN t.compilation THEN 'Various Art
 pub struct DeviceLibrary {
     db: Mutex<Connection>,
     pub(super) root: PathBuf,
-    pub(super) player: Mutex<Option<Player>>,
+    pub(super) db_path: PathBuf,
+    pub(super) player: Mutex<Option<super::playback::DevicePlayer>>,
 }
 
-/// Open or migrate a device database. Media paths resolve beside this file.
+/// Open or migrate a device database and use its recorded media directory.
 pub fn open_device_db(path: String) -> Result<DeviceLibrary> {
+    open_library(path, None)
+}
+
+/// Open the private device database with audio in the system Music directory.
+pub fn open_device_db_with_music(path: String, music: String) -> Result<DeviceLibrary> {
+    open_library(path, Some(Path::new(&music)))
+}
+
+fn open_library(path: String, music: Option<&Path>) -> Result<DeviceLibrary> {
     let db = mt_db::open_device(&path).context("Could not open the device library")?;
     let file = fs::canonicalize(path).context("Could not resolve the device library path")?;
-    let root = file.parent().context("The library file has no directory")?;
+    let internal = file.parent().context("The library file has no directory")?;
+    let root = crate::media_storage::open_root(&db, internal, music)?;
     Ok(DeviceLibrary {
         db: Mutex::new(db),
-        root: root.to_path_buf(),
+        root,
+        db_path: file,
         player: Mutex::new(None),
     })
 }
@@ -266,13 +277,27 @@ impl DeviceLibrary {
         )
     }
 
+    /// Directory containing the audio tree. On Android this is the app's
+    /// external Music storage, not the private directory holding SQLite.
+    pub fn media_root(&self) -> Result<String> {
+        Ok(self
+            .root
+            .to_str()
+            .context("The Music path is not valid text")?
+            .to_owned())
+    }
+
     /// Materialize an immutable thumbnail beside the device database, if present.
     pub fn artwork_path(&self, id: String, size: ThumbnailSize) -> Result<Option<String>> {
         let (size, pixels) = match size {
             ThumbnailSize::Small => (mt_db::ArtworkSize::Small, 300),
             ThumbnailSize::Large => (mt_db::ArtworkSize::Large, 600),
         };
-        let cache = self.root.join("artwork-cache");
+        let cache = self
+            .db_path
+            .parent()
+            .context("The library file has no directory")?
+            .join("artwork-cache");
         let key = blake3::hash(id.as_bytes());
         let path = cache.join(format!("{key}-{pixels}.jpg"));
         if !path.is_file() {
@@ -308,7 +333,7 @@ impl DeviceLibrary {
         Ok(DeviceStore::new(&db).set_state(&key, &value)?)
     }
 
-    /// Append one event to the durable log for future sync.
+    /// Append one event for future sync. A rating also updates the local track atomically.
     pub fn record_event(&self, event: LibraryEvent) -> Result<()> {
         let kind = match event.kind {
             LibraryEventKind::Play => DeviceEventKind::Play,
@@ -323,7 +348,39 @@ impl DeviceLibrary {
             payload: serde_json::from_str(&event.payload_json)
                 .context("Event payload must be a JSON object")?,
         };
-        let db = self.connection()?;
+        let mut db = self.connection()?;
+        if kind == DeviceEventKind::Rating {
+            let track: uuid::Uuid = event
+                .payload
+                .get("track")
+                .and_then(|value| value.as_str())
+                .context("Rating requires a track UUID")?
+                .parse()
+                .context("Rating track must be a UUID")?;
+            let rating = event
+                .payload
+                .get("rating")
+                .and_then(serde_json::Value::as_u64)
+                .filter(|value| *value <= 100 && *value % 20 == 0)
+                .context("Rating must be on the 0–100 scale in steps of 20")?
+                as i64;
+            let key = track.to_string();
+            let tx = db.transaction()?;
+            let exists: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM tracks WHERE id = ?1)",
+                [&key],
+                |row| row.get(0),
+            )?;
+            ensure!(exists, "Rating track is not in the device library");
+            DeviceStore::new(&tx).append_event(&event)?;
+            tx.execute(
+                "UPDATE tracks SET rating = ?2, rating_updated_at = ?3 WHERE id = ?1
+                    AND (rating_updated_at IS NULL OR rating_updated_at < ?3)",
+                params![key, rating, event.ts],
+            )?;
+            tx.commit()?;
+            return Ok(());
+        }
         Ok(DeviceStore::new(&db).append_event(&event)?)
     }
 
@@ -479,6 +536,40 @@ mod tests {
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].kind, DeviceEventKind::Play);
         assert_eq!(pending[0].payload["track_id"], "played");
+        Ok(())
+    }
+
+    #[test]
+    fn a_rating_updates_the_device_row_and_event_log_in_one_transaction() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let library = open_device_db(dir.path().join("device.sqlite").display().to_string())?;
+        let track = uuid::Uuid::from_u128(41).to_string();
+        library.connection()?.execute(
+            "INSERT INTO tracks (id, rel_path) VALUES (?1, 'music/a.wav')",
+            [&track],
+        )?;
+        let rating = |id, timestamp_ms, value| LibraryEvent {
+            id: uuid::Uuid::from_u128(id).to_string(),
+            timestamp_ms,
+            kind: LibraryEventKind::Rating,
+            payload_json: serde_json::json!({ "track": track, "rating": value }).to_string(),
+        };
+
+        library.record_event(rating(1, 50, 80))?;
+        library.record_event(rating(2, 49, 60))?;
+        assert!(library.record_event(rating(1, 55, 100)).is_err());
+        assert!(library.record_event(rating(3, 56, 79)).is_err());
+
+        let db = library.connection()?;
+        let stored: (i64, i64) = db.query_row(
+            "SELECT rating, rating_updated_at FROM tracks WHERE id = ?1",
+            [&track],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(stored, (80, 50));
+        let wire = mt_sync_client::device::pending_events(&db, 10)?;
+        assert_eq!(wire.len(), 2);
+        assert_eq!(wire[1].payload.rating, Some(80));
         Ok(())
     }
 }

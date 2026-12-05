@@ -12,6 +12,7 @@ import {
   type PlayerEvent_Deserialize,
   type ScanUpdate,
   type SelectionStats,
+  type SyncProgress_Deserialize,
   type SyncStatus_Serialize,
   type TrackColumn,
   type TrackRow_Serialize,
@@ -23,11 +24,11 @@ import { type FacetLabel, facetLabels } from "./library/ColumnBrowser";
 import { artUrl, LIBRARY_PAGE_SIZE, type LibraryPages, openLibraryPages } from "./library/ipc";
 import { LibraryWindow, type SourceGroup, type Track } from "./library/LibraryWindow";
 import { PairingSheet } from "./library/PairingSheet";
+import { SyncView } from "./library/SyncView";
 import { viewSummary } from "./library/viewSummary";
 
 type BrowseSelection = Record<FacetLabel, BrowserOption | null>;
 const emptyFacets: BrowserFacets = { genres: [], artists: [], albums: [] };
-
 function displayTrack(row: TrackRow_Serialize): Track {
   return {
     id: row.id,
@@ -64,6 +65,11 @@ export function App() {
   const [importSettings, setImportSettings] = createSignal<ImportSettings>();
   const [syncStatus, setSyncStatus] = createSignal<SyncStatus_Serialize>();
   const [devices, setDevices] = createSignal<PairedDevice_Serialize[]>([]);
+  const [onlineDevices, setOnlineDevices] = createSignal(new Set<string>());
+  // "Music", or the selected phone's stable device ID.
+  const [activeSource, setActiveSource] = createSignal("Music");
+  const [syncProgress, setSyncProgress] = createSignal<SyncProgress_Deserialize>();
+  const activeDevice = createMemo(() => devices().find((device) => device.id === activeSource()));
   // undefined: sheet closed; null: the server could not start.
   const [pairing, setPairing] = createSignal<PairingSheetData | null>();
   const [pairedName, setPairedName] = createSignal<string>();
@@ -72,7 +78,13 @@ export function App() {
     { label: "Library", sources: [{ name: "Music", icon: "music" }] },
     {
       label: "Devices",
-      sources: devices().map((device) => ({ name: device.name, icon: "phone", eject: true })),
+      sources: devices().map((device) => ({
+        id: device.id,
+        name: device.name,
+        icon: "phone",
+        eject: true,
+        online: onlineDevices().has(device.id),
+      })),
       action: { label: "Pair a Phone…", icon: "add", run: () => void startPairing() },
     },
   ]);
@@ -319,6 +331,42 @@ export function App() {
     }
   }
 
+  let presencePoll: ReturnType<typeof setInterval> | undefined;
+  let checkingPresence = false;
+  let presenceGeneration = 0;
+  async function refreshPresence() {
+    if (checkingPresence) return;
+    checkingPresence = true;
+    const observedGeneration = presenceGeneration;
+    try {
+      const result = await commands.syncDevicesOnline();
+      if (disposed || observedGeneration !== presenceGeneration || result.status !== "ok") return;
+      const next = new Set(result.data);
+      setOnlineDevices((current) =>
+        current.size === next.size && [...next].every((id) => current.has(id)) ? current : next,
+      );
+    } catch {
+      // A transient status error doesn't disconnect phones.
+    } finally {
+      checkingPresence = false;
+    }
+  }
+
+  async function disconnectDevice(id: string) {
+    try {
+      const result = await commands.syncDeviceDisconnect(id);
+      if (result.status !== "ok") throw result.error;
+      presenceGeneration += 1;
+      setOnlineDevices((current) => {
+        const next = new Set(current);
+        next.delete(id);
+        return next;
+      });
+    } catch {
+      setActionNotice("Could not disconnect this phone.");
+    }
+  }
+
   async function refreshDevices() {
     try {
       const result = await commands.syncDevicesList();
@@ -357,7 +405,12 @@ export function App() {
   }
 
   function closePairing() {
-    if (!pairedName()) void commands.syncPairCancel().catch(() => undefined);
+    if (!pairedName()) {
+      void commands.syncPairCancel().then(
+        () => updateSync(commands.syncStatusGet, "Could not read Wi-Fi sync preferences."),
+        () => undefined,
+      );
+    }
     setPairing(undefined);
     setPairedName(undefined);
   }
@@ -429,6 +482,23 @@ export function App() {
         void commands.subscribePlayer(transport).catch(() => {
           if (!disposed) setActionNotice("Could not read playback state.");
         });
+        const progress = new Channel<SyncProgress_Deserialize>();
+        progress.onmessage = (update) => {
+          if (disposed) return;
+          // Storage arrives at begin, and last synced changes at commit.
+          const previous = syncProgress();
+          if (
+            previous?.device_id !== update.device_id ||
+            update.stage === "preparing" ||
+            (update.stage === "complete" && previous?.stage !== "complete")
+          ) {
+            void refreshDevices();
+          }
+          setSyncProgress(update);
+        };
+        void commands.subscribeSync(progress).catch(() => undefined);
+        void refreshPresence();
+        presencePoll = setInterval(() => void refreshPresence(), 2_000);
         const updates = new Channel<ScanUpdate>();
         updates.onmessage = (update) => {
           if (!disposed) setScan(update);
@@ -446,6 +516,8 @@ export function App() {
           "Could not read library preferences.",
         );
         void updateSync(commands.syncStatusGet, "Could not read Wi-Fi sync preferences.");
+        // Paired phones are listed under Devices from the start, not only after pairing.
+        void refreshDevices();
         const loaded = await commands.windowSettingsGet();
         if (disposed) return;
         if (loaded.status === "error") {
@@ -470,6 +542,7 @@ export function App() {
         const stopPaired = await events.devicePaired.listen((event) => {
           setPairedName(event.payload.name);
           void refreshDevices();
+          void updateSync(commands.syncStatusGet, "Could not read Wi-Fi sync preferences.");
         });
         if (disposed) {
           stopPaired();
@@ -515,6 +588,7 @@ export function App() {
     stopBrowserEvents?.();
     stopPairEvents?.();
     clearTimeout(searchTimer);
+    clearInterval(presencePoll);
     document.removeEventListener("keydown", searchShortcut);
   });
 
@@ -596,7 +670,20 @@ export function App() {
         onRemoveTracks={(...selection) => void removeTracks(...selection)}
         selectedId={selectedRow()?.id ?? ""}
         sources={sources()}
-        activeSource="Music"
+        activeSource={activeDevice() ? activeSource() : "Music"}
+        onDisconnectDevice={(id) => void disconnectDevice(id)}
+        onSource={setActiveSource}
+        content={() => {
+          const device = activeDevice();
+          return device ? (
+            <SyncView
+              device={device}
+              progress={syncProgress()}
+              controls
+              online={onlineDevices().has(device.id)}
+            />
+          ) : undefined;
+        }}
         facets={facetLabels.map((label, index) => ({
           label,
           values: [browser().genres, browser().artists, browser().albums][index] ?? [],
@@ -639,6 +726,12 @@ export function App() {
           void updateSync(
             () => commands.syncSetEnabled(enabled),
             enabled ? "Could not turn on Wi-Fi sync." : "Could not turn off Wi-Fi sync.",
+          )
+        }
+        onSyncFixedPort={(port) =>
+          void updateSync(
+            () => commands.syncSetFixedPort(port),
+            "Could not save the Wi-Fi sync port.",
           )
         }
         preferenceBusy={preferenceBusy()}

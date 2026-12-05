@@ -6,14 +6,14 @@
 //!
 //! - A track the phone has at the library's current revision, and the device
 //!   still selects, is **kept**: never removed and never re-sent.
-//! - Everything else the phone has is **removed**, including tracks whose file
-//!   revision changed (they are re-added in a batch).
+//! - Deselected and deleted tracks are **removed** at commit. A changed
+//!   revision replaces its old file only if it fits and is verified.
 //! - Selected tracks marked incomplete or unplayable are **skipped**.
 //! - Additions are grouped by album and filled in priority order. An album is
 //!   added whole or not at all; one that doesn't fit is skipped as over budget
 //!   and smaller albums later in the order may still fit.
-//! - The added bytes never exceed `free + bytes freed by real removals - reserve`.
-//!   Removing a replaced file isn't credited, because its new copy lands first.
+//! - The added bytes never exceed `free - reserve`. Old files, including real
+//!   removals, stay on disk and playable until commit.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -141,7 +141,7 @@ pub struct SyncPlan {
     pub batches: Vec<Batch>,
     /// Selected tracks left out, sorted by track.
     pub skipped: Vec<Skipped>,
-    /// Bytes the phone may fill: `free + credited removals - reserve`.
+    /// Bytes the phone may fill without deleting a previously playable file.
     pub budget_bytes: u64,
     /// Total bytes in `batches`.
     pub bytes_to_add: u64,
@@ -165,33 +165,20 @@ pub fn plan_sync(
 
     let mut kept = std::collections::HashSet::new();
     let mut remove = Vec::new();
-    let mut credit: u64 = 0;
     for entry in &device.have {
         match by_key.get(&entry.track) {
-            Some(track)
-                if track.selected
-                    && track.status == TrackStatus::Ok
-                    && track.file_rev == entry.file_rev =>
-            {
-                kept.insert(entry.track);
-            }
-            Some(track) => {
-                remove.push(entry.track);
-                // Only a file the phone holds at the current revision has a size we know.
+            Some(track) if track.selected => {
                 if track.file_rev == entry.file_rev {
-                    credit = credit.saturating_add(track.size);
+                    kept.insert(entry.track);
                 }
             }
-            None => remove.push(entry.track),
+            _ => remove.push(entry.track),
         }
     }
     remove.sort_unstable();
     remove.dedup();
 
-    let budget_bytes = device
-        .free_bytes
-        .saturating_add(credit)
-        .saturating_sub(device.reserve_bytes);
+    let budget_bytes = device.free_bytes.saturating_sub(device.reserve_bytes);
 
     let mut skipped = Vec::new();
     let mut albums: BTreeMap<&str, Vec<&LibraryTrack>> = BTreeMap::new();
@@ -347,7 +334,7 @@ mod tests {
             reserve_bytes: 0,
         };
         let plan = plan_sync(&library, &device, PlanOptions::default());
-        assert_eq!(plan.remove, vec![[2; 16], [9; 16]]);
+        assert_eq!(plan.remove, vec![[9; 16]]);
         let sent: Vec<_> = plan
             .batches
             .iter()
@@ -355,12 +342,12 @@ mod tests {
             .map(|f| f.track[0])
             .collect();
         assert_eq!(sent, vec![2, 3]);
-        // A replaced file and an unknown file free nothing we can count.
+        // Existing files are not counted as free until after commit.
         assert_eq!(plan.budget_bytes, 1_000);
     }
 
     #[test]
-    fn credits_real_removals_and_honours_the_reserve() {
+    fn retains_removed_files_until_commit_and_honours_the_reserve() {
         let mut deselected = track(1, "a", 400);
         deselected.selected = false;
         let library = [deselected, track(2, "b", 450)];
@@ -370,8 +357,24 @@ mod tests {
             reserve_bytes: 50,
         };
         let plan = plan_sync(&library, &device, PlanOptions::default());
-        assert_eq!(plan.budget_bytes, 450);
-        assert_eq!(plan.bytes_to_add, 450);
+        assert_eq!(plan.budget_bytes, 50);
+        assert_eq!(plan.bytes_to_add, 0);
+        assert_eq!(plan.remove, vec![[1; 16]]);
+        assert_eq!(plan.skipped[0].reason, SkipReason::OverBudget);
+    }
+
+    #[test]
+    fn an_unaffordable_replacement_does_not_remove_the_playable_copy() {
+        let mut replacement = track(1, "a", 500);
+        replacement.file_rev = 2;
+        let device = DeviceInputs {
+            have: vec![have(1, 1)],
+            free_bytes: 400,
+            reserve_bytes: 0,
+        };
+        let plan = plan_sync(&[replacement], &device, PlanOptions::default());
+        assert!(plan.remove.is_empty() && plan.batches.is_empty());
+        assert_eq!(plan.skipped[0].reason, SkipReason::OverBudget);
     }
 
     #[test]

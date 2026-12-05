@@ -10,11 +10,20 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'playback.dart';
 
-// These functions are ignored because they are not marked as `pub`: `connection`, `read_track`, `rows`, `validate`
+// These functions are ignored because they are not marked as `pub`: `connection`, `open_library`, `read_track`, `rows`, `validate`
 
-/// Open or migrate a device database. Media paths resolve beside this file.
+/// Open or migrate a device database and use its recorded media directory.
 Future<DeviceLibrary> openDeviceDb({required String path}) =>
     RustLib.instance.api.crateApiDeviceOpenDeviceDb(path: path);
+
+/// Open the private device database with audio in the system Music directory.
+Future<DeviceLibrary> openDeviceDbWithMusic({
+  required String path,
+  required String music,
+}) => RustLib.instance.api.crateApiDeviceOpenDeviceDbWithMusic(
+  path: path,
+  music: music,
+);
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<DeviceLibrary>>
 abstract class DeviceLibrary implements RustOpaqueInterface {
@@ -48,6 +57,10 @@ abstract class DeviceLibrary implements RustOpaqueInterface {
     required int startIndex,
   });
 
+  /// Directory containing the audio tree. On Android this is the app's
+  /// external Music storage, not the private directory holding SQLite.
+  Future<String> mediaRoot();
+
   /// Play the next queue item.
   Future<void> next();
 
@@ -69,7 +82,7 @@ abstract class DeviceLibrary implements RustOpaqueInterface {
   /// Restart the track after four seconds or go back one queue item.
   Future<void> prev();
 
-  /// Append one event to the durable log for future sync.
+  /// Append one event for future sync. A rating also updates the local track atomically.
   Future<void> recordEvent({required LibraryEvent event});
 
   /// Seek within the current track, in milliseconds.

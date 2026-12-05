@@ -185,9 +185,15 @@ pub fn specta_builder() -> Builder<tauri::Wry> {
             subscribe_sync,
             sync::sync_status_get,
             sync::sync_set_enabled,
+            sync::sync_set_fixed_port,
             sync::sync_pair_begin,
             sync::sync_pair_cancel,
             sync::sync_devices_list,
+            sync::sync_device_music_get,
+            sync::sync_device_music_save,
+            sync::sync_device_start,
+            sync::sync_devices_online,
+            sync::sync_device_disconnect,
             sync::sync_device_forget
         ])
         .events(collect_events![
@@ -332,21 +338,20 @@ pub fn run() {
                 music.join("MyTunes Media"),
             )?);
             let sync_service = sync::SyncService::new(db_path.clone(), data.join("sync"));
+            sync_service.attach(app.handle().clone());
             app.manage(sync_service);
             {
                 let handle = app.handle().clone();
                 let library = handle.state::<Arc<DesktopLibrary>>().inner().clone();
                 async_runtime::spawn(async move {
-                    let enabled = async_runtime::spawn_blocking(move || library.sync_settings())
-                        .await
-                        .ok()
-                        .and_then(Result::ok)
-                        .is_some_and(|settings| settings.enabled);
-                    if enabled {
-                        let status = handle.state::<sync::SyncService>().apply(true).await;
-                        if let Some(error) = status.error {
+                    match handle.state::<sync::SyncService>().restore(library).await {
+                        Ok(sync::SyncStatus {
+                            error: Some(error), ..
+                        }) => {
                             eprintln!("could not start Wi-Fi sync: {error}");
                         }
+                        Err(error) => eprintln!("could not read Wi-Fi sync preferences: {error:?}"),
+                        _ => {}
                     }
                 });
             }
@@ -362,9 +367,9 @@ pub fn run() {
             } else {
                 None
             };
-            let main = WebviewWindowBuilder::from_config(app, window)?
-                .on_navigation(move |url| local_navigation(url, dev.as_ref()))
-                .build()?;
+            let window_builder = WebviewWindowBuilder::from_config(app, window)?
+                .on_navigation(move |url| local_navigation(url, dev.as_ref()));
+            let main = window_builder.build()?;
             match DesktopMedia::start(app.handle(), &main) {
                 Ok(controls) => {
                     app.manage(controls);
@@ -427,6 +432,7 @@ mod tests {
     fn ping_returns_pong() {
         assert_eq!(ping().expect("ping returns normally").message, "pong");
     }
+
     #[test]
     fn webview_navigation_stays_on_the_app_and_configured_dev_origin() {
         let dev = Url::parse("http://localhost:1420/").expect("parse dev origin");

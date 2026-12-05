@@ -24,6 +24,8 @@ class ClickWheel extends StatefulWidget {
     this.onNext,
     this.onPlayPause,
     this.onCentre,
+    this.centreLabel,
+    this.hint,
   });
 
   final PodScreen screen;
@@ -38,6 +40,13 @@ class ClickWheel extends StatefulWidget {
   final VoidCallback? onNext;
   final VoidCallback? onPlayPause;
   final VoidCallback? onCentre;
+
+  /// Replaces the screen's centre label (for flows outside the library, such
+  /// as pairing and syncing).
+  final String? centreLabel;
+
+  /// Replaces the screen's hint line under the wheel.
+  final String? hint;
 
   @override
   State<ClickWheel> createState() => _ClickWheelState();
@@ -148,7 +157,9 @@ class _ClickWheelState extends State<ClickWheel> {
     action();
   }
 
-  String get _centreLabel => switch (widget.screen) {
+  String get _centreLabel => widget.centreLabel ?? _screenCentreLabel;
+
+  String get _screenCentreLabel => switch (widget.screen) {
     PodScreen.menu => 'SELECT',
     PodScreen.nowPlaying => widget.playing ? 'PAUSE' : 'PLAY',
     PodScreen.equalizer =>
@@ -156,7 +167,9 @@ class _ClickWheelState extends State<ClickWheel> {
     _ => 'PLAY',
   };
 
-  String get _hint => switch (widget.screen) {
+  String get _hint => widget.hint ?? _screenHint;
+
+  String get _screenHint => switch (widget.screen) {
     PodScreen.nowPlaying => 'DRAG RING TO SCRUB',
     PodScreen.equalizer when widget.eqBand != null => 'DRAG RING TO SET GAIN',
     _ => 'DRAG RING TO BROWSE',

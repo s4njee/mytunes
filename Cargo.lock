@@ -3239,6 +3239,23 @@ name = "mt-smart"
 version = "0.0.1"
 
 [[package]]
+name = "mt-sync-bench"
+version = "0.0.1"
+dependencies = [
+ "blake3",
+ "data-encoding",
+ "mt-db",
+ "mt-sync-client",
+ "mt-sync-proto",
+ "mt-sync-server",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "mt-sync-client"
 version = "0.0.1"
 dependencies = [
@@ -3292,6 +3309,8 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "specta",
+ "specta-typescript",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
@@ -3318,6 +3337,7 @@ dependencies = [
  "blake3",
  "flutter_rust_bridge",
  "jni 0.22.4",
+ "libc",
  "mt-audio",
  "mt-db",
  "mt-sync-client",
@@ -6251,6 +6271,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "libc",
  "pin-project-lite",
  "tokio",
