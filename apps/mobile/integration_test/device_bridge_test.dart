@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter_rust_bridge/flutter_rust_bridge.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -10,6 +9,8 @@ import 'package:mytunes_pod/src/rust/api/device.dart';
 import 'package:mytunes_pod/src/rust/api/playback.dart';
 import 'package:mytunes_pod/src/rust/api/simple.dart' as core;
 import 'package:mytunes_pod/src/rust/frb_generated.dart';
+
+import 'support/wave.dart';
 
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
@@ -130,7 +131,7 @@ void main() {
       addTearDown(() => folder.delete(recursive: true));
       final library = await openDeviceDb(path: '${folder.path}/device.sqlite');
       final source = await File('${folder.path}/Fixture.wav')
-          .writeAsBytes(_silentWave());
+          .writeAsBytes(silentWave());
       try {
         final first = await library.importDevFiles(paths: [source.path]);
         expect(first.imported, 1);
@@ -147,7 +148,7 @@ void main() {
         await source.delete();
 
         final otherSource = await File('${folder.path}/Second.wav')
-            .writeAsBytes(_silentWave(seconds: 1));
+            .writeAsBytes(silentWave(seconds: 1));
         expect(
           (await library.importDevFiles(paths: [otherSource.path])).imported,
           1,
@@ -190,23 +191,3 @@ Matcher _bridgeError(String text) => isA<AnyhowException>().having(
   'message',
   contains(text),
 );
-
-Uint8List _silentWave({int seconds = 3}) {
-  const sampleRate = 8000;
-  final pcmLength = seconds * sampleRate * 2;
-  final wave = ByteData(44 + pcmLength);
-  final bytes = wave.buffer.asUint8List();
-  bytes.setAll(0, 'RIFF'.codeUnits);
-  wave.setUint32(4, 36 + pcmLength, Endian.little);
-  bytes.setAll(8, 'WAVEfmt '.codeUnits);
-  wave.setUint32(16, 16, Endian.little);
-  wave.setUint16(20, 1, Endian.little);
-  wave.setUint16(22, 1, Endian.little);
-  wave.setUint32(24, sampleRate, Endian.little);
-  wave.setUint32(28, sampleRate * 2, Endian.little);
-  wave.setUint16(32, 2, Endian.little);
-  wave.setUint16(34, 16, Endian.little);
-  bytes.setAll(36, 'data'.codeUnits);
-  wave.setUint32(40, pcmLength, Endian.little);
-  return bytes;
-}

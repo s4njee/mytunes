@@ -30,6 +30,20 @@ RUSTC=$HOME/.cargo/bin/rustc flutter build apk --debug --target-platform android
 The pinned toolchain (`rust-toolchain.toml`, 1.98.0) has no `i686-linux-android`
 target, so pass `--target-platform` (or add that target) for debug builds.
 
+To exercise Music browsing with a real device SQLite library and save the
+light and dark screens, run this with a connected Android emulator:
+
+```sh
+flutter drive -d emulator-5554 --no-enable-impeller \
+  --driver=test_driver/capture.dart \
+  --target=integration_test/music_browse_test.dart \
+  --dart-define=MYTUNES_E10_SCREENSHOTS=true
+```
+
+The capture driver writes to `build/test-screenshots` unless
+`MYTUNES_SCREENSHOT_DIR` is set on the host. Without the screenshot flag,
+the same integration test runs as part of the mobile CI suite.
+
 ## Building for iOS on the Mac
 
 If `flutter build ios` stalls at "Running Xcode build..." with `impellerc`
