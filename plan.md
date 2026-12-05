@@ -613,7 +613,7 @@ The M3 implementation branch passed all nine [hosted CI jobs](https://github.com
 
 **M4 exit:** from a fresh install, pair, sync 2,000 tracks (≈ 10 GB) over 5 GHz Wi-Fi in < 15 min, play them, sync again with no changes in < 10 s, listen, sync, and see play counts on the desktop.
 
-_Run checklist and evidence: [M4 physical Wi-Fi exit run](docs/measurements/m4-wifi-exit.md). The 2,000-track native loopback rehearsal completed in about 4 min 7 s. The unchanged sync took 0.574 s, and playback produced one desktop play without duplication. The physical 5 GHz run remains open._
+_Run checklist and evidence: [M4 physical Wi-Fi exit run](docs/measurements/m4-wifi-exit.md). The 2,000-track native loopback rehearsal completed in about 4 min 7 s. The unchanged sync took 0.574 s, and playback produced one desktop play without duplication. The prepared desktop fixture also opened in the packaged Linux app and generated a scannable QR for its 5 GHz interface. The phone-to-desktop Wi-Fi run remains open._
 
 ---
 

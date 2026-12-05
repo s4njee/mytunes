@@ -47,6 +47,14 @@ stereo PCM with distinct content hashes. MyTunes imported all 2,000 tracks in
 bytes. The isolated library has no paired devices. This is preparation evidence
 only and does not include physical transfer timings.
 
+Desktop preflight, 2026-12-05. The packaged Linux app opened a copy of the
+prepared library with all 2,000 tracks and no paired phones. Its rendered
+pairing QR decoded correctly and included the desktop’s Wi-Fi address. That
+listener served `/v1/hello` with a TLS fingerprint matching the QR. Cancel
+stopped the temporary listener without enabling sync. The desktop’s Wi-Fi
+interface was on channel 161 (5805 MHz). The request was made from the same
+desktop, so this does not establish phone connectivity or transfer timing.
+
 | Evidence | Observed result |
 | --- | --- |
 | Hardware, OS and 5 GHz link | Not run |
