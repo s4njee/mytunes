@@ -238,7 +238,7 @@ async fn full_sync_publishes_albums_skips_duplicates_and_returns_plays() {
     );
     assert_eq!(count(&phone.db, "SELECT count(*) FROM artwork"), 1);
 
-    // The phone plays Alpha 1; the next sync moves nothing but reports the play.
+    // The next sync moves no audio but delivers a play and two wheel ratings.
     {
         let db = mt_db::open_device(&phone.db).expect("open the device library");
         db.execute(
@@ -246,6 +246,17 @@ async fn full_sync_publishes_albums_skips_duplicates_and_returns_plays() {
             rusqlite::params![Uuid::new_v4(), format!(r#"{{"track":"{a1}"}}"#)],
         )
         .expect("record a play");
+        for (ts, rating) in [(5100, 60), (5101, 80)] {
+            db.execute(
+                "INSERT INTO events (event_id, ts, kind, payload) VALUES (?1, ?2, 'rating', ?3)",
+                rusqlite::params![
+                    Uuid::new_v4(),
+                    ts,
+                    serde_json::json!({"track": a1.to_string(), "rating": rating}).to_string(),
+                ],
+            )
+            .expect("record a rating");
+        }
     }
     let again = sync_device(
         &phone.client,
@@ -259,21 +270,22 @@ async fn full_sync_publishes_albums_skips_duplicates_and_returns_plays() {
     .expect("second sync");
     assert_eq!(
         (again.batches, again.downloaded_bytes, again.events_acked),
-        (0, 0, 1)
+        (0, 0, 3)
     );
     assert_eq!(
         count(&phone.db, "SELECT count(*) FROM events WHERE acked = 0"),
         0
     );
-    let plays: i64 = mt_db::open_desktop(&desktop.db)
+    let (plays, rating): (i64, i64) = mt_db::open_desktop(&desktop.db)
         .expect("open the desktop library")
         .query_row(
-            "SELECT play_count FROM tracks WHERE id = ?1",
+            "SELECT play_count, rating FROM tracks WHERE id = ?1",
             [a1.to_string()],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .expect("read plays");
     assert_eq!(plays, 1);
+    assert_eq!(rating, 80);
     server.stop().await;
 }
 

@@ -175,6 +175,10 @@ class _LibraryHomeState extends State<_LibraryHome>
   bool _playing = false;
   bool _startingPlayback = false;
   PodScreen? _playbackError;
+  String? _ratingTrack;
+  int? _ratingStars;
+  int _ratingRevision = 0;
+  String? _ratingError;
   Object? _openingBrowse;
   Object? _browseError;
   Object? _onTheGoFeedbackEntry;
@@ -788,10 +792,15 @@ class _LibraryHomeState extends State<_LibraryHome>
     _volume = event.volumePercent;
     _scheduleSave();
     final playing = event.state == PlaybackState.playing;
-    if (playing != _playing || event.queueIndex != _queueIndex) {
+    final otherTrack =
+        _ratingTrack != null &&
+        event.trackId != null &&
+        event.trackId != _ratingTrack;
+    if (playing != _playing || event.queueIndex != _queueIndex || otherTrack) {
       setState(() {
         _playing = playing;
         _queueIndex = event.queueIndex;
+        if (otherTrack) _clearRating();
       });
     }
     final track = _currentTrack;
@@ -859,6 +868,82 @@ class _LibraryHomeState extends State<_LibraryHome>
   DeviceTrack? get _currentTrack {
     final index = _queueIndex ?? 0;
     return index < _queue.length ? _queue[index] : null;
+  }
+
+  void _clearRating() {
+    _ratingRevision++;
+    _ratingTrack = null;
+    _ratingStars = null;
+    _ratingError = null;
+  }
+
+  void _toggleRating() {
+    if (_ratingTrack != null) {
+      setState(_clearRating);
+      return;
+    }
+    final track = _currentTrack;
+    if (track == null) return;
+    _scrub.cancel();
+    final revision = ++_ratingRevision;
+    setState(() {
+      _ratingTrack = track.id;
+      _ratingStars = null;
+      _ratingError = null;
+    });
+    unawaited(_readRating(track.id, revision));
+  }
+
+  bool _isRatingRequestCurrent(String id, int revision) =>
+      mounted && _ratingTrack == id && _ratingRevision == revision;
+
+  Future<void> _readRating(String id, int revision) async {
+    try {
+      int? rating;
+      // Wait behind pending rating writes before reopening the editor.
+      await _withTransport((library) async {
+        rating = await library.trackRating(id: id);
+      });
+      if (_isRatingRequestCurrent(id, revision)) {
+        setState(() {
+          _ratingStars = rating;
+          if (rating == null) _ratingError = 'Rating unavailable';
+        });
+      }
+    } catch (_) {
+      if (_isRatingRequestCurrent(id, revision)) {
+        setState(() => _ratingError = 'Could not read rating');
+      }
+    }
+  }
+
+  void _rateStep(int direction) {
+    final id = _ratingTrack;
+    final stars = _ratingStars;
+    if (id == null || stars == null || _currentTrack?.id != id) return;
+    final next = (stars + direction).clamp(0, 5);
+    if (next == stars) return;
+    final revision = ++_ratingRevision;
+    setState(() {
+      _ratingStars = next;
+      _ratingError = null;
+    });
+    unawaited(_writeRating(id, next, revision));
+  }
+
+  Future<void> _writeRating(String id, int stars, int revision) async {
+    try {
+      await _withTransport(
+        (library) => library.rateTrack(id: id, stars: stars),
+      );
+    } catch (_) {
+      if (!_isRatingRequestCurrent(id, revision)) return;
+      setState(() {
+        _ratingError = 'Could not save rating';
+        _ratingStars = null;
+      });
+      await _readRating(id, revision);
+    }
   }
 
   VoidCallback? _centreHoldAction(PodNavigationState navigation, int count) {
@@ -1260,7 +1345,7 @@ class _LibraryHomeState extends State<_LibraryHome>
       case PodScreen.queue when _queue.isNotEmpty:
         return () => unawaited(_playSelection(navigation));
       case PodScreen.nowPlaying when _queue.isNotEmpty:
-        return _toggle;
+        return _toggleRating;
       case PodScreen.equalizer:
         return () => _equalizerCentre(navigation);
       case PodScreen.pair || PodScreen.sync:
@@ -1671,12 +1756,16 @@ class _LibraryHomeState extends State<_LibraryHome>
     final year = _albumYear;
     return PodDisplay(
       eyebrow: track?.album ?? 'Now Playing',
-      metadata: _playbackError == PodScreen.nowPlaying
-          ? 'Could not control playback'
-          : [
-              if (year != null) year.toString(),
-              ..._playbackModes.indicators(fixedOrder: _queueUsesFixedOrder),
-            ].join(' · '),
+      metadata:
+          _ratingError ??
+          (_playbackError == PodScreen.nowPlaying
+              ? 'Could not control playback'
+              : [
+                  if (year != null) year.toString(),
+                  ..._playbackModes.indicators(
+                    fixedOrder: _queueUsesFixedOrder,
+                  ),
+                ].join(' · ')),
       body: track == null
           ? const SizedBox.shrink()
           : NowPlaying(
@@ -1685,6 +1774,9 @@ class _LibraryHomeState extends State<_LibraryHome>
               paletteIndex: _artPaletteIndex,
               events: _playback,
               scrubPreview: _scrub.preview,
+              ratingMode: _ratingTrack == track.id,
+              rating: _ratingStars,
+              onRateStep: _rateStep,
               onSeekStep: (direction) {
                 _scrubStep(direction);
                 _scrub.release();
@@ -1740,6 +1832,9 @@ class _LibraryHomeState extends State<_LibraryHome>
           initialSelection: _screen == PodScreen.queue ? _queueIndex ?? 0 : 0,
           onScreenChanged: (screen) {
             _resetAlphabet();
+            if (screen != PodScreen.nowPlaying && _ratingTrack != null) {
+              _clearRating();
+            }
             // These screens need transient route data or an active sync.
             _screen = switch (screen) {
               PodScreen.pair ||
@@ -1781,6 +1876,7 @@ class _LibraryHomeState extends State<_LibraryHome>
             }
             final count = _selectionCount(navigation, counts);
             final now = navigation.screen == PodScreen.nowPlaying;
+            final ratingMode = now && _ratingTrack != null;
             final equalizer = navigation.screen == PodScreen.equalizer;
             final hasQueue = _queue.isNotEmpty;
             final browse = _payload<MusicBrowsePage>(navigation.payload);
@@ -1797,7 +1893,10 @@ class _LibraryHomeState extends State<_LibraryHome>
                   ? () => unawaited(_playWheelClick())
                   : null,
               playing: _playing,
-              centreLabel: browseChoice ? 'SELECT' : null,
+              centreLabel: now
+                  ? (ratingMode ? 'DONE' : 'RATE')
+                  : (browseChoice ? 'SELECT' : null),
+              hint: ratingMode ? 'DRAG RING TO RATE' : null,
               eqBand: equalizer && navigation.selection < bands.length
                   ? bands[navigation.selection]
                   : null,
@@ -1807,9 +1906,11 @@ class _LibraryHomeState extends State<_LibraryHome>
               onPrevious: hasQueue ? () => _skip(forward: false) : null,
               onNext: hasQueue ? () => _skip(forward: true) : null,
               onPlayPause: hasQueue ? _toggle : null,
-              onDragEnd: now ? _scrub.release : null,
+              onDragEnd: now && !ratingMode ? _scrub.release : null,
               onStep: equalizer
                   ? (direction) => _equalizerStep(navigation, direction)
+                  : ratingMode
+                  ? _rateStep
                   : now
                   ? _scrubStep
                   : count == 0

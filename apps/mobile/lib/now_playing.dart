@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
@@ -17,6 +19,9 @@ class NowPlaying extends StatelessWidget {
     required this.events,
     required this.scrubPreview,
     required this.onSeekStep,
+    this.ratingMode = false,
+    this.rating,
+    this.onRateStep,
   });
 
   final DeviceTrack track;
@@ -25,6 +30,9 @@ class NowPlaying extends StatelessWidget {
   final ValueListenable<PlaybackEvent?> events;
   final ValueListenable<int?> scrubPreview;
   final ValueChanged<int> onSeekStep;
+  final bool ratingMode;
+  final int? rating;
+  final ValueChanged<int>? onRateStep;
 
   /// The mobile engine starts at the handoff's 62% volume.
   static const defaultVolumePercent = 62;
@@ -121,20 +129,23 @@ class NowPlaying extends StatelessWidget {
                     ),
                   ],
                 ),
-                ListenableBuilder(
-                  listenable: Listenable.merge([events, scrubPreview]),
-                  builder: (context, _) {
-                    final event = events.value;
-                    final position = event?.trackId == track.id
-                        ? event!.positionMs.toInt()
-                        : 0;
-                    return _Progress(
-                      position: scrubPreview.value ?? position,
-                      duration: track.durationMs?.toInt() ?? 0,
-                      onSeekStep: onSeekStep,
-                    );
-                  },
-                ),
+                if (ratingMode)
+                  _Rating(stars: rating, onStep: onRateStep)
+                else
+                  ListenableBuilder(
+                    listenable: Listenable.merge([events, scrubPreview]),
+                    builder: (context, _) {
+                      final event = events.value;
+                      final position = event?.trackId == track.id
+                          ? event!.positionMs.toInt()
+                          : 0;
+                      return _Progress(
+                        position: scrubPreview.value ?? position,
+                        duration: track.durationMs?.toInt() ?? 0,
+                        onSeekStep: onSeekStep,
+                      );
+                    },
+                  ),
                 ValueListenableBuilder(
                   valueListenable: events,
                   builder: (context, event, _) => _Volume(
@@ -148,6 +159,103 @@ class NowPlaying extends StatelessWidget {
       ),
     );
   }
+}
+
+class _Rating extends StatelessWidget {
+  const _Rating({required this.stars, required this.onStep});
+
+  final int? stars;
+  final ValueChanged<int>? onStep;
+
+  static String _description(int count) =>
+      count == 0 ? 'Unrated' : '$count of 5 stars';
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = MtTheme.of(context).colors;
+    final count = stars;
+    return Semantics(
+      container: true,
+      excludeSemantics: true,
+      slider: count != null,
+      label: 'Song rating',
+      value: count == null ? 'Unavailable' : _description(count),
+      increasedValue: count != null && count < 5
+          ? _description(count + 1)
+          : null,
+      decreasedValue: count != null && count > 0
+          ? _description(count - 1)
+          : null,
+      onIncrease: count != null && count < 5 ? () => onStep?.call(1) : null,
+      onDecrease: count != null && count > 0 ? () => onStep?.call(-1) : null,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 10),
+        child: Column(
+          spacing: 9,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              spacing: 8,
+              children: [
+                for (var i = 0; i < 5; i++)
+                  CustomPaint(
+                    size: const Size.square(29),
+                    painter: _RatingStar(
+                      filled: i < (count ?? 0),
+                      color: i < (count ?? 0)
+                          ? colors.accent
+                          : colors.textCount,
+                    ),
+                  ),
+              ],
+            ),
+            Text(
+              count == null ? '—' : _description(count).toUpperCase(),
+              style: MtType.timecode.copyWith(color: colors.textTimecode),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _RatingStar extends CustomPainter {
+  const _RatingStar({required this.filled, required this.color});
+
+  final bool filled;
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.center(Offset.zero);
+    final radius = size.shortestSide / 2 - 2;
+    final star = Path();
+    for (var i = 0; i < 10; i++) {
+      final angle = i * math.pi / 5 - math.pi / 2;
+      final distance = i.isEven ? radius : radius * 0.44;
+      final x = center.dx + distance * math.cos(angle);
+      final y = center.dy + distance * math.sin(angle);
+      if (i == 0) {
+        star.moveTo(x, y);
+      } else {
+        star.lineTo(x, y);
+      }
+    }
+    star.close();
+    canvas.drawPath(
+      star,
+      Paint()
+        ..color = color
+        ..style = filled ? PaintingStyle.fill : PaintingStyle.stroke
+        ..strokeWidth = 1.5
+        ..strokeJoin = StrokeJoin.round,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_RatingStar oldDelegate) =>
+      oldDelegate.filled != filled || oldDelegate.color != color;
 }
 
 class _Progress extends StatelessWidget {

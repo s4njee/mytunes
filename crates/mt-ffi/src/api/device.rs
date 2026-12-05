@@ -8,7 +8,7 @@ use std::sync::{Mutex, MutexGuard};
 use anyhow::{Context, Result, anyhow, ensure};
 use flutter_rust_bridge::frb;
 use mt_db::device::{DeviceEvent, DeviceEventKind, DeviceStore};
-use rusqlite::{Connection, Params, Row, params};
+use rusqlite::{Connection, OptionalExtension, Params, Row, params};
 
 const MAX_PAGE: u32 = 200;
 const TRACK_FIELDS: &str = "t.id, t.title, t.artist, t.album, t.duration_ms, t.artwork_id,
@@ -499,6 +499,65 @@ impl DeviceLibrary {
         Ok(DeviceStore::new(&db).set_state(&key, &value)?)
     }
 
+    /// Read a track's local 0–5 star rating, including any unsynced edit.
+    pub fn track_rating(&self, id: String) -> Result<Option<u8>> {
+        Ok(self
+            .connection()?
+            .query_row(
+                "SELECT rating / 20 FROM tracks WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Set 0–5 stars and queue the change for the desktop in the same transaction.
+    pub fn rate_track(&self, id: String, stars: u8) -> Result<()> {
+        ensure!(stars <= 5, "Rating must be between zero and five stars");
+        let track: uuid::Uuid = id.parse().context("Rating track must be a UUID")?;
+        let key = track.to_string();
+        let rating = i64::from(stars) * 20;
+        let mut db = self.connection()?;
+        let tx = db.transaction()?;
+        let (old, previous_ts): (i64, Option<i64>) = tx
+            .query_row(
+                "SELECT rating, rating_updated_at FROM tracks WHERE id = ?1",
+                [&key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .context("Rating track is not in the device library")?;
+        if old == rating {
+            return Ok(());
+        }
+        let now: i64 = tx.query_row(
+            "SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER)",
+            [],
+            |r| r.get(0),
+        )?;
+        // The desktop merges by timestamp. Preserve the order when several
+        // wheel detents arrive in one frame or the phone's clock goes back.
+        let ts = if let Some(prior) = previous_ts {
+            now.max(prior.checked_add(1).context("Rating timestamp overflow")?)
+        } else {
+            now
+        };
+        let event = DeviceEvent {
+            event_id: uuid::Uuid::new_v4(),
+            ts,
+            kind: DeviceEventKind::Rating,
+            payload: [
+                ("track".to_owned(), key.clone().into()),
+                ("rating".to_owned(), rating.into()),
+            ]
+            .into_iter()
+            .collect(),
+        };
+        write_rating(&tx, &event, &key, rating)?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Append one event for future sync. A rating also updates the local track atomically.
     pub fn record_event(&self, event: LibraryEvent) -> Result<()> {
         let kind = match event.kind {
@@ -538,12 +597,7 @@ impl DeviceLibrary {
                 |row| row.get(0),
             )?;
             ensure!(exists, "Rating track is not in the device library");
-            DeviceStore::new(&tx).append_event(&event)?;
-            tx.execute(
-                "UPDATE tracks SET rating = ?2, rating_updated_at = ?3 WHERE id = ?1
-                    AND (rating_updated_at IS NULL OR rating_updated_at < ?3)",
-                params![key, rating, event.ts],
-            )?;
+            write_rating(&tx, &event, &key, rating)?;
             tx.commit()?;
             return Ok(());
         }
@@ -570,6 +624,16 @@ fn alphabet_letter(title: Option<&str>) -> String {
         .filter(|initial| initial.is_alphabetic())
         .map(|initial| initial.to_uppercase().collect())
         .unwrap_or_else(|| "#".into())
+}
+
+fn write_rating(tx: &Connection, event: &DeviceEvent, id: &str, value: i64) -> Result<()> {
+    DeviceStore::new(tx).append_event(event)?;
+    tx.execute(
+        "UPDATE tracks SET rating = ?2, rating_updated_at = ?3 WHERE id = ?1
+         AND (rating_updated_at IS NULL OR rating_updated_at < ?3)",
+        params![id, value, event.ts],
+    )?;
+    Ok(())
 }
 
 fn read_track(row: &Row<'_>) -> rusqlite::Result<DeviceTrack> {
@@ -782,6 +846,42 @@ mod tests {
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].kind, DeviceEventKind::Play);
         assert_eq!(pending[0].payload["track_id"], "played");
+        Ok(())
+    }
+
+    #[test]
+    fn wheel_ratings_apply_in_order_and_keep_the_last_event_for_sync() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("device.sqlite");
+        let library = open_device_db(path.display().to_string())?;
+        let track = uuid::Uuid::from_u128(7).to_string();
+        let future = 4_102_444_800_000i64;
+        library.connection()?.execute(
+            "INSERT INTO tracks (id, rel_path, rating, rating_updated_at)
+             VALUES (?1, 'music/a.wav', 20, ?2)",
+            params![track, future],
+        )?;
+        assert_eq!(library.track_rating(track.clone())?, Some(1));
+        library.rate_track(track.clone(), 4)?;
+        library.rate_track(track.clone(), 2)?;
+        library.rate_track(track.clone(), 2)?;
+        library.rate_track(track.clone(), 0)?;
+        assert!(library.rate_track(track.clone(), 6).is_err());
+        assert_eq!(library.track_rating(track)?, Some(0));
+        let db = library.connection()?;
+        let pending = mt_sync_client::device::pending_events(&db, 10)?;
+        assert!(
+            pending
+                .iter()
+                .map(|event| event.payload.rating)
+                .eq([Some(80), Some(40), Some(0),])
+        );
+        assert!(
+            pending
+                .iter()
+                .map(|event| event.ts)
+                .eq([future + 1, future + 2, future + 3])
+        );
         Ok(())
     }
 

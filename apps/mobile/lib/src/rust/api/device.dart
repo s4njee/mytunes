@@ -10,7 +10,7 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'playback.dart';
 
-// These functions are ignored because they are not marked as `pub`: `alphabet_letter`, `connection`, `open_library`, `read_track`, `rows`, `validate`
+// These functions are ignored because they are not marked as `pub`: `alphabet_letter`, `connection`, `open_library`, `read_track`, `rows`, `validate`, `write_rating`
 
 /// Open or migrate a device database and use its recorded media directory.
 Future<DeviceLibrary> openDeviceDb({required String path}) =>
@@ -109,6 +109,9 @@ abstract class DeviceLibrary implements RustOpaqueInterface {
   /// Restart the track after four seconds or go back one queue item.
   Future<void> prev();
 
+  /// Set 0–5 stars and queue the change for the desktop in the same transaction.
+  Future<void> rateTrack({required String id, required int stars});
+
   /// Append one event for future sync. A rating also updates the local track atomically.
   Future<void> recordEvent({required LibraryEvent event});
 
@@ -148,6 +151,9 @@ abstract class DeviceLibrary implements RustOpaqueInterface {
 
   /// Toggle between playback and pause.
   Future<void> toggle();
+
+  /// Read a track's local 0–5 star rating, including any unsynced edit.
+  Future<int?> trackRating({required String id});
 
   /// Read tracks in the requested order, retaining repeats and skipping removed IDs.
   Future<List<DeviceTrack>> tracksByIds({required List<String> ids});

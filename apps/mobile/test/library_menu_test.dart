@@ -153,6 +153,14 @@ void main() {
       await _select(tester, 2); // Now Playing.
       expect(find.text('SHUF · RPT1'), findsOneWidget);
       await capture('${brightness.name}-playback-mode');
+      await tester.tap(find.text('RATE'));
+      await tester.pumpAndSettle();
+      for (var i = 0; i < 3; i++) {
+        _wheel(tester).onStep!(1);
+      }
+      await tester.pumpAndSettle();
+      expect(find.text('3 OF 5 STARS'), findsOneWidget);
+      await capture('${brightness.name}-rating');
     }
     await tester.pumpWidget(const SizedBox.shrink());
   }, skip: mockDirectory == null || mockDirectory.isEmpty);
@@ -511,7 +519,7 @@ void main() {
     expect(find.text('0:15'), findsOneWidget);
     expect(find.text('-1:45'), findsOneWidget);
     expect(find.text('VOL'), findsOneWidget);
-    expect(find.text('PAUSE'), findsOneWidget);
+    expect(find.text('RATE'), findsOneWidget);
 
     _wheel(tester).onStep!(1);
     _wheel(tester).onStep!(1);
@@ -526,7 +534,7 @@ void main() {
     await tester.pump();
     expect(library.seeks, [23000, 19000]);
 
-    await tester.tap(find.text('PAUSE'));
+    await tester.tap(find.bySemanticsLabel('Play/Pause'));
     await tester.tap(find.bySemanticsLabel('Previous'));
     await tester.tap(find.bySemanticsLabel('Next'));
     await tester.tap(find.bySemanticsLabel('Play/Pause'));
@@ -541,6 +549,41 @@ void main() {
     expect(find.text('AAC · 256'), findsOneWidget);
     expect(library.seeks, [23000, 19000]);
   });
+
+  _libraryTest(
+    'rating mode saves stars without seeking and exits on track change',
+    (tester) async {
+      _portrait(tester);
+      final library = _LibraryStub(songCount: 3)..ratings['disc-1-track-2'] = 2;
+      await tester.pumpWidget(MyTunesPod(library: Future.value(library)));
+      await tester.pumpAndSettle();
+      await _enterMusic(tester, 2);
+      await _select(tester, 0);
+
+      await tester.tap(find.text('RATE'));
+      await tester.pumpAndSettle();
+      expect(find.text('2 OF 5 STARS'), findsOneWidget);
+      for (var i = 0; i < 6; i++) {
+        _wheel(tester).onStep!(1);
+      }
+      await tester.pumpAndSettle();
+      expect(find.text('5 OF 5 STARS'), findsOneWidget);
+      expect(library.recordedRatings.map((entry) => entry.$2), [3, 4, 5]);
+      expect(library.seeks, isEmpty);
+      await tester.tap(find.text('DONE'));
+      await tester.pumpAndSettle();
+      expect(find.text('5 OF 5 STARS'), findsNothing);
+
+      await tester.tap(find.text('RATE'));
+      await tester.pumpAndSettle();
+      expect(find.text('5 OF 5 STARS'), findsOneWidget);
+      library.emit(index: 1, position: 200);
+      await tester.pumpAndSettle();
+      expect(find.text('Second track'), findsOneWidget);
+      expect(find.text('RATE'), findsOneWidget);
+      expect(library.ratings['disc-2-track-1'], isNull);
+    },
+  );
 
   _libraryTest('Queue opens on the current track and plays another entry', (
     tester,
@@ -819,7 +862,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(_navigation(tester).screen, PodScreen.nowPlaying);
     expect(find.text('Second track'), findsOneWidget);
-    expect(find.text('PLAY'), findsOneWidget);
+    expect(find.text('RATE'), findsOneWidget);
     expect(library.startIndex, 1);
     expect(library.seeks, [18000]);
     expect(library.volume, 0.45);
@@ -952,6 +995,8 @@ class _LibraryStub implements DeviceLibrary {
   final settings = <String, String>{};
   final catalog = <String, DeviceTrack>{};
   final onTheGo = <DeviceTrack>[];
+  final ratings = <String, int>{};
+  final recordedRatings = <(String, int)>[];
   List<int>? gains;
   bool? gapless;
   PlaybackSoundCheck? soundCheck;
@@ -1126,6 +1171,15 @@ class _LibraryStub implements DeviceLibrary {
 
   @override
   Future<void> clearOnTheGo() async => onTheGo.clear();
+
+  @override
+  Future<int?> trackRating({required String id}) async => ratings[id] ?? 0;
+
+  @override
+  Future<void> rateTrack({required String id, required int stars}) async {
+    ratings[id] = stars;
+    recordedRatings.add((id, stars));
+  }
 
   @override
   Future<PlayerEventSubscription> subscribePlayer() async =>

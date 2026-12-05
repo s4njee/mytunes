@@ -646,6 +646,7 @@ _Run checklist and evidence: [M4 physical Wi-Fi exit run](docs/measurements/m4-w
 - [ ] **E10.S5 Ratings on device.** As a listener, I want to rate the playing song so that my ratings sync back.
   - AC1: On Now Playing, a centre press cycles a display mode: (progress) → (rating). In rating mode a wheel step sets 0–5 stars and the next centre press returns 🎨 design-gate.
   - AC2: Rating changes produce events that sync back (E9.S5).
+  - _Progress 2026-12-05: RATE and DONE switch between the progress bar and stars without pausing transport. The wheel writes stars to the playing track and returns to scrubbing if a different track starts. The database writes ordered rating events atomically with the local rating. The owner approved the [light and dark rating design](design/now-playing-rating/review.png) in [ADR-0046](docs/decisions/0046-now-playing-rating-mode.md). Local wheel and rendering tests pass. Installed-device verification and hosted CI remain open._
 
 #### E11 Desktop: playlists, editing, organization
 - [ ] **E11.S1 Manual playlists & folders.** As a user, I want playlists so that I can curate music.
@@ -760,6 +761,7 @@ _Run checklist and evidence: [M4 physical Wi-Fi exit run](docs/measurements/m4-w
 | Q7 | Should the 1.5% limit use exact pixel matching or standard Pixelmatch handling for colour and anti-aliasing? | E5.S1 golden sign-off across browser and Flutter renderers | Owner to confirm the comparison method. The current automated comparison uses exact pixels. |
 | Q8 | Approve the M5 Music lists and alphabet jump in both themes? | E10.S1 design gate | [Review the Flutter screens](design/music-menu/review.png). The lists use existing Menu and Queue rows. The letter badge only appears while browsing quickly. |
 | Q9 | ~~Approve the Shuffle and Repeat indicators in the Now Playing header?~~ | E10.S2 design gate | Owner approved both themes on 2026-12-05. See [ADR-0045](docs/decisions/0045-now-playing-shuffle-repeat-indicators.md). |
+| Q10 | ~~Approve the Now Playing rating mode?~~ | E10.S5 design gate | Owner approved the light and dark designs and RATE / DONE wheel interaction on 2026-12-05. See [ADR-0046](docs/decisions/0046-now-playing-rating-mode.md). |
 
 ---
 
