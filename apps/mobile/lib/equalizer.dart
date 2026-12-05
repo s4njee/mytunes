@@ -8,6 +8,7 @@ class Equalizer extends StatelessWidget {
   const Equalizer({
     super.key,
     required this.settings,
+    required this.shuffleAlbums,
     required this.selection,
     required this.onSelect,
     required this.onAdjust,
@@ -15,6 +16,7 @@ class Equalizer extends StatelessWidget {
   });
 
   final EqualizerSettings settings;
+  final bool shuffleAlbums;
   final int selection;
   final ValueChanged<int> onSelect;
   final void Function(int band, int direction) onAdjust;
@@ -51,7 +53,9 @@ class Equalizer extends StatelessWidget {
         for (final option in EqualizerOption.values)
           _Option(
             option: option,
-            enabled: settings.enabled(option),
+            enabled: option == EqualizerOption.shuffleAlbums
+                ? shuffleAlbums
+                : settings.enabled(option),
             selected: selection == frequencies.length + option.index,
             onSelect: () => onSelect(frequencies.length + option.index),
             onToggle: () => onToggle(option),

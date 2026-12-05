@@ -20,6 +20,15 @@ import 'package:mytunes_pod/theme/mt_theme.dart';
 import 'package:mytunes_pod/theme/tokens.g.dart';
 
 void main() {
+  test('reads the legacy EQ shuffle preference and defaults repeat to Off', () {
+    final legacy = PodSession.decode('{"equalizer":{"shuffleAlbums":false}}')!;
+    expect(legacy.playbackModes.shuffle, PlaybackShuffle.off);
+    expect(legacy.playbackModes.repeat, PlaybackRepeat.off);
+    final restored = PodSession.decode(legacy.encode())!;
+    expect(restored.playbackModes.shuffle, PlaybackShuffle.off);
+    expect(restored.playbackModes.repeat, PlaybackRepeat.off);
+  });
+
   test('alphabet anchors keep the display order and Unicode initials', () {
     final groups = alphabetAnchors([
       '12',
@@ -126,6 +135,21 @@ void main() {
       await tester.pump();
       expect(find.text('B'), findsOneWidget);
       await capture('${brightness.name}-alphabet');
+      await _back(tester); // Music.
+      await _back(tester); // Menu.
+      await _enterMusic(tester, 2); // Albums.
+      await _select(tester, 0); // Blue Train.
+      await _back(tester);
+      await _back(tester);
+      await _back(tester);
+      await _select(tester, 5); // Settings.
+      await _select(tester, 1); // Repeat.
+      await _select(tester, 1); // One.
+      await capture('${brightness.name}-settings');
+      await _back(tester);
+      await _select(tester, 2); // Now Playing.
+      expect(find.text('SHUF · RPT1'), findsOneWidget);
+      await capture('${brightness.name}-playback-mode');
     }
     await tester.pumpWidget(const SizedBox.shrink());
   }, skip: mockDirectory == null || mockDirectory.isEmpty);
@@ -534,6 +558,57 @@ void main() {
     expect(find.text('BAND 14k'), findsOneWidget);
   });
 
+  _libraryTest(
+    'shuffle and repeat settings reach the engine and survive restart',
+    (tester) async {
+      _portrait(tester);
+      final library = _LibraryStub(songCount: 3);
+      await tester.pumpWidget(MyTunesPod(library: Future.value(library)));
+      await tester.pumpAndSettle();
+      await _enterMusic(tester, 2); // Albums.
+      await _select(tester, 0);
+      expect(library.shuffle, PlaybackShuffle.albums);
+      expect(library.repeat, PlaybackRepeat.off);
+
+      await _back(tester); // Albums.
+      await _back(tester); // Music.
+      await _back(tester); // Menu.
+      await _select(tester, 5); // Settings, after Now Playing appears.
+      await _select(tester, 0); // Shuffle.
+      expect(_navigation(tester).selection, 2); // Current Albums choice.
+      await _select(tester, 1); // Songs.
+      expect(_navigation(tester).screen, PodScreen.settings);
+      expect(_navigation(tester).selection, 0);
+      expect(library.shuffle, PlaybackShuffle.songs);
+
+      await _select(tester, 1); // Repeat.
+      await _select(tester, 2); // All.
+      expect(library.repeat, PlaybackRepeat.all);
+      await _select(tester, 1); // Repeat.
+      await _select(tester, 1); // One.
+      expect(library.repeat, PlaybackRepeat.one);
+      await _back(tester);
+      await _select(tester, 2); // Now Playing.
+      expect(find.text('SHUF · RPT1'), findsOneWidget);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      await tester.pump();
+      final saved = PodSession.decode(library.settings[PodSession.storageKey])!;
+      expect(saved.playbackModes.shuffle, PlaybackShuffle.songs);
+      expect(saved.playbackModes.repeat, PlaybackRepeat.one);
+      await tester.pumpWidget(const SizedBox.shrink());
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      library
+        ..shuffle = null
+        ..repeat = null;
+      await tester.pumpWidget(MyTunesPod(library: Future.value(library)));
+      await tester.pumpAndSettle();
+      expect(find.text('SHUF · RPT1'), findsOneWidget);
+      expect(library.shuffle, PlaybackShuffle.songs);
+      expect(library.repeat, PlaybackRepeat.one);
+    },
+  );
+
   _libraryTest('background flush and cold launch retain the paused queue', (
     tester,
   ) async {
@@ -709,6 +784,7 @@ class _LibraryStub implements DeviceLibrary {
   bool? gapless;
   double? volumeCap;
   PlaybackShuffle? shuffle;
+  PlaybackRepeat? repeat;
   double? volume;
   int? startIndex;
   AlbumId? playedAlbum;
@@ -895,6 +971,9 @@ class _LibraryStub implements DeviceLibrary {
   @override
   Future<void> setShuffle({required PlaybackShuffle mode}) async =>
       shuffle = mode;
+
+  @override
+  Future<void> setRepeat({required PlaybackRepeat mode}) async => repeat = mode;
 
   @override
   Future<String?> settingsGet({required String key}) async => settings[key];

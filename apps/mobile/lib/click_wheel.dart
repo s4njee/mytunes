@@ -160,7 +160,11 @@ class _ClickWheelState extends State<ClickWheel> {
   String get _centreLabel => widget.centreLabel ?? _screenCentreLabel;
 
   String get _screenCentreLabel => switch (widget.screen) {
-    PodScreen.menu || PodScreen.music || PodScreen.settings => 'SELECT',
+    PodScreen.menu ||
+    PodScreen.music ||
+    PodScreen.settings ||
+    PodScreen.shuffleSetting ||
+    PodScreen.repeatSetting => 'SELECT',
     PodScreen.nowPlaying => widget.playing ? 'PAUSE' : 'PLAY',
     PodScreen.equalizer =>
       widget.eqBand == null ? 'TOGGLE' : 'BAND ${widget.eqBand}',

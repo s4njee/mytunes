@@ -15,8 +15,10 @@ import 'music_browse.dart';
 import 'now_playing.dart';
 import 'pod_navigation.dart';
 import 'pod_shell.dart';
+import 'settings_list.dart';
 import 'src/equalizer_settings.dart';
 import 'src/library_pages.dart';
+import 'src/playback_modes.dart';
 import 'src/player_events.dart';
 import 'src/pod_media_session.dart';
 import 'src/pod_session.dart';
@@ -160,8 +162,10 @@ class _LibraryHomeState extends State<_LibraryHome>
   bool _playerConfigured = false;
   int _volume = NowPlaying.defaultVolumePercent;
   EqualizerSettings _equalizer = const EqualizerSettings();
+  PlaybackModes _playbackModes = const PlaybackModes();
   EqualizerSettings? _appliedEqualizer;
   bool _equalizerError = false;
+  bool _playbackModesError = false;
   bool _hasPlayed = false;
   bool _playing = false;
   bool _startingPlayback = false;
@@ -219,10 +223,14 @@ class _LibraryHomeState extends State<_LibraryHome>
         final legacy = await library.settingsGet(
           key: EqualizerSettings.storageKey,
         );
-        if (mounted) _equalizer = EqualizerSettings.decode(legacy);
+        if (mounted) {
+          _equalizer = EqualizerSettings.decode(legacy);
+          _playbackModes = PlaybackModes(shuffle: _equalizer.shuffleMode);
+        }
         return;
       }
       _equalizer = saved.equalizer;
+      _playbackModes = saved.playbackModes;
       _volume = saved.volumePercent;
       _theme = saved.theme;
       widget.onThemeRestored(_theme);
@@ -300,6 +308,7 @@ class _LibraryHomeState extends State<_LibraryHome>
       albumYear: _albumYear,
       paletteIndex: _artPaletteIndex,
       equalizer: _equalizer,
+      playbackModes: _playbackModes,
     ).encode();
     _saves = _saves.then((_) async {
       try {
@@ -477,9 +486,7 @@ class _LibraryHomeState extends State<_LibraryHome>
     if (index < bands) {
       navigation.select(index + 1);
     } else {
-      _changeEqualizer(
-        _equalizer.toggle(EqualizerOption.values[index - bands]),
-      );
+      _toggleEqualizerOption(EqualizerOption.values[index - bands]);
     }
   }
 
@@ -490,16 +497,55 @@ class _LibraryHomeState extends State<_LibraryHome>
     unawaited(_applyEqualizer(settings));
   }
 
+  void _toggleEqualizerOption(EqualizerOption option) {
+    if (option == EqualizerOption.shuffleAlbums) {
+      _changePlaybackModes(
+        _playbackModes.copyWith(
+          shuffle: _playbackModes.shuffle == PlaybackShuffle.albums
+              ? PlaybackShuffle.off
+              : PlaybackShuffle.albums,
+        ),
+      );
+    } else {
+      _changeEqualizer(_equalizer.toggle(option));
+    }
+  }
+
+  void _changePlaybackModes(PlaybackModes modes) {
+    final shuffleChanged = modes.shuffle != _playbackModes.shuffle;
+    if (!shuffleChanged && modes.repeat == _playbackModes.repeat) return;
+    setState(() {
+      _playbackModes = modes;
+      if (shuffleChanged) _queueUsesFixedOrder = false;
+    });
+    _scheduleSave();
+    unawaited(_applyPlaybackModes());
+  }
+
+  Future<void> _applyPlaybackModes() async {
+    try {
+      await _withTransport((library) async {
+        if (!_playerConfigured) return;
+        final modes = _playbackModes;
+        await library.setShuffle(
+          mode: modes.playerShuffle(fixedOrder: _queueUsesFixedOrder),
+        );
+        await library.setRepeat(mode: modes.repeat);
+      });
+      if (mounted && _playbackModesError) {
+        setState(() => _playbackModesError = false);
+      }
+    } catch (_) {
+      if (mounted) setState(() => _playbackModesError = true);
+    }
+  }
+
   Future<void> _applyEqualizer(EqualizerSettings settings) async {
     try {
       await _withTransport((library) async {
         if (!identical(settings, _equalizer)) return;
         if (_playerConfigured) {
-          await settings.apply(
-            library,
-            previous: _appliedEqualizer,
-            applyShuffle: !_queueUsesFixedOrder,
-          );
+          await settings.apply(library, previous: _appliedEqualizer);
           _appliedEqualizer = settings;
         }
       });
@@ -609,7 +655,7 @@ class _LibraryHomeState extends State<_LibraryHome>
             shuffle || (origin == PodScreen.queue && _queueUsesFixedOrder);
         if (fixedOrder != _queueUsesFixedOrder) {
           await library.setShuffle(
-            mode: fixedOrder ? PlaybackShuffle.off : _equalizer.shuffleMode,
+            mode: _playbackModes.playerShuffle(fixedOrder: fixedOrder),
           );
         }
         await library.loadQueue(
@@ -693,10 +739,12 @@ class _LibraryHomeState extends State<_LibraryHome>
   Future<void> _preparePlayer(DeviceLibrary library) async {
     if (_playerConfigured) return;
     final equalizer = _equalizer;
-    await equalizer.apply(library, applyShuffle: !_queueUsesFixedOrder);
-    if (_queueUsesFixedOrder) {
-      await library.setShuffle(mode: PlaybackShuffle.off);
-    }
+    await equalizer.apply(library);
+    final modes = _playbackModes;
+    await library.setShuffle(
+      mode: modes.playerShuffle(fixedOrder: _queueUsesFixedOrder),
+    );
+    await library.setRepeat(mode: modes.repeat);
     _appliedEqualizer = equalizer;
     await library.setVolume(volume: _volume / 100);
     if (!mounted) return;
@@ -800,6 +848,25 @@ class _LibraryHomeState extends State<_LibraryHome>
     return index < _queue.length ? _queue[index] : null;
   }
 
+  String _modeLabel(Enum mode) =>
+      mode.name[0].toUpperCase() + mode.name.substring(1);
+
+  List<(String, String?)> _settingsRows(PodScreen screen) => switch (screen) {
+    PodScreen.shuffleSetting => [
+      for (final mode in PlaybackShuffle.values)
+        (_modeLabel(mode), mode == _playbackModes.shuffle ? 'Current' : null),
+    ],
+    PodScreen.repeatSetting => [
+      for (final mode in PlaybackRepeat.values)
+        (_modeLabel(mode), mode == _playbackModes.repeat ? 'Current' : null),
+    ],
+    _ => [
+      ('Shuffle', _modeLabel(_playbackModes.shuffle)),
+      ('Repeat', _modeLabel(_playbackModes.repeat)),
+      ('Equalizer', null),
+    ],
+  };
+
   VoidCallback? _centreAction(
     PodNavigationState navigation,
     LibraryCounts? counts,
@@ -866,7 +933,40 @@ class _LibraryHomeState extends State<_LibraryHome>
         final row = page.rows[navigation.selection.clamp(0, page.count - 1)];
         return () => unawaited(_openBrowse(navigation, (_) => row.open()));
       case PodScreen.settings:
-        return () => navigation.push(PodScreen.equalizer);
+        return () {
+          switch (navigation.selection) {
+            case 0:
+              navigation.push(
+                PodScreen.shuffleSetting,
+                selection: _playbackModes.shuffle.index,
+              );
+            case 1:
+              navigation.push(
+                PodScreen.repeatSetting,
+                selection: _playbackModes.repeat.index,
+              );
+            default:
+              navigation.push(PodScreen.equalizer);
+          }
+        };
+      case PodScreen.shuffleSetting:
+        return () {
+          _changePlaybackModes(
+            _playbackModes.copyWith(
+              shuffle: PlaybackShuffle.values[navigation.selection],
+            ),
+          );
+          navigation.pop();
+        };
+      case PodScreen.repeatSetting:
+        return () {
+          _changePlaybackModes(
+            _playbackModes.copyWith(
+              repeat: PlaybackRepeat.values[navigation.selection],
+            ),
+          );
+          navigation.pop();
+        };
       case PodScreen.songs when (counts?.songs ?? 0) > 0:
       case PodScreen.albums when (counts?.albums ?? 0) > 0:
       case PodScreen.queue when _queue.isNotEmpty:
@@ -888,7 +988,9 @@ class _LibraryHomeState extends State<_LibraryHome>
         PodScreen.music => LibraryMenuItem.musicItems.length,
         PodScreen.browse =>
           (navigation.payload as MusicBrowsePage?)?.count ?? 0,
-        PodScreen.settings => 1,
+        PodScreen.settings ||
+        PodScreen.shuffleSetting ||
+        PodScreen.repeatSetting => _settingsRows(navigation.screen).length,
         PodScreen.albums => counts?.albums ?? 0,
         PodScreen.songs => counts?.songs ?? 0,
         PodScreen.queue => _queue.length,
@@ -1062,10 +1164,9 @@ class _LibraryHomeState extends State<_LibraryHome>
           ],
         ),
       ),
-      PodScreen.music || PodScreen.settings => PodDisplay(
-        eyebrow: screen == PodScreen.music ? 'Music' : 'Settings',
-        metadata:
-            browseStatus ?? (screen == PodScreen.music ? libraryMetadata : ''),
+      PodScreen.music => PodDisplay(
+        eyebrow: 'Music',
+        metadata: browseStatus ?? libraryMetadata,
         body: LibraryMenu(
           selection: selection,
           albums: counts?.albums,
@@ -1074,9 +1175,23 @@ class _LibraryHomeState extends State<_LibraryHome>
           hasPlayed: _hasPlayed,
           onSelect: select,
           onActivate: activate,
-          items: screen == PodScreen.music
-              ? LibraryMenuItem.musicItems
-              : const [LibraryMenuItem.equalizer],
+          items: LibraryMenuItem.musicItems,
+        ),
+      ),
+      PodScreen.settings ||
+      PodScreen.shuffleSetting ||
+      PodScreen.repeatSetting => PodDisplay(
+        eyebrow: switch (screen) {
+          PodScreen.shuffleSetting => 'Shuffle',
+          PodScreen.repeatSetting => 'Repeat',
+          _ => 'Settings',
+        },
+        metadata: _playbackModesError ? 'Could not apply settings' : '',
+        body: SettingsList(
+          rows: _settingsRows(screen),
+          selection: selection,
+          onSelect: select,
+          onActivate: activate,
         ),
       ),
       PodScreen.browse when page != null => PodDisplay(
@@ -1151,6 +1266,7 @@ class _LibraryHomeState extends State<_LibraryHome>
         metadata: _equalizerError ? 'Could not apply settings' : 'Custom',
         body: Equalizer(
           settings: _equalizer,
+          shuffleAlbums: _playbackModes.shuffle == PlaybackShuffle.albums,
           selection: selection,
           onSelect: select,
           onAdjust: (band, direction) {
@@ -1159,7 +1275,7 @@ class _LibraryHomeState extends State<_LibraryHome>
           },
           onToggle: (option) {
             select(EqualizerSettings.frequencies.length + option.index);
-            _changeEqualizer(_equalizer.toggle(option));
+            _toggleEqualizerOption(option);
           },
         ),
       ),
@@ -1188,7 +1304,10 @@ class _LibraryHomeState extends State<_LibraryHome>
       eyebrow: track?.album ?? 'Now Playing',
       metadata: _playbackError == PodScreen.nowPlaying
           ? 'Could not control playback'
-          : (year?.toString() ?? ''),
+          : [
+              if (year != null) year.toString(),
+              ..._playbackModes.indicators(fixedOrder: _queueUsesFixedOrder),
+            ].join(' · '),
       body: track == null
           ? const SizedBox.shrink()
           : NowPlaying(
@@ -1252,12 +1371,14 @@ class _LibraryHomeState extends State<_LibraryHome>
           onScreenChanged: (screen) {
             _resetAlphabet();
             // These screens need transient route data or an active sync.
-            _screen =
-                screen == PodScreen.pair ||
-                    screen == PodScreen.sync ||
-                    screen == PodScreen.browse
-                ? PodScreen.menu
-                : screen;
+            _screen = switch (screen) {
+              PodScreen.pair ||
+              PodScreen.sync ||
+              PodScreen.browse => PodScreen.menu,
+              PodScreen.shuffleSetting ||
+              PodScreen.repeatSetting => PodScreen.settings,
+              _ => screen,
+            };
             _scheduleSave();
           },
           display: (context, screen, selection) => Stack(

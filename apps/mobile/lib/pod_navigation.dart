@@ -10,6 +10,8 @@ enum PodScreen {
   music,
   browse,
   settings,
+  shuffleSetting,
+  repeatSetting,
   nowPlaying,
   albums,
   songs,

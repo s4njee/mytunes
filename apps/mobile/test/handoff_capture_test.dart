@@ -220,6 +220,9 @@ class _HandoffLibrary implements DeviceLibrary {
   Future<void> setShuffle({required PlaybackShuffle mode}) async {}
 
   @override
+  Future<void> setRepeat({required PlaybackRepeat mode}) async {}
+
+  @override
   Future<void> settingsSet({
     required String key,
     required String valueJson,

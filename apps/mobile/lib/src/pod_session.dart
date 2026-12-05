@@ -4,6 +4,8 @@ import 'package:material_ui/material_ui.dart' show ThemeMode;
 
 import '../pod_navigation.dart';
 import 'equalizer_settings.dart';
+import 'playback_modes.dart';
+import 'rust/api/playback.dart';
 
 /// The persistent mobile state contains library IDs and user choices.
 class PodSession {
@@ -20,6 +22,7 @@ class PodSession {
     this.albumYear,
     this.paletteIndex = 0,
     this.equalizer = const EqualizerSettings(),
+    this.playbackModes = const PlaybackModes(),
   });
 
   static const storageKey = 'pod_session';
@@ -36,12 +39,14 @@ class PodSession {
   final int? albumYear;
   final int paletteIndex;
   final EqualizerSettings equalizer;
+  final PlaybackModes playbackModes;
 
   static PodSession? decode(String? json) {
     if (json == null) return null;
     final data = jsonDecode(json);
     if (data is! Map<String, dynamic>) return null;
     final ids = data['queue'];
+    final equalizer = EqualizerSettings.fromJson(data['equalizer']);
     return PodSession(
       trackIds: ids is List ? ids.whereType<String>().toList() : const [],
       queueIndex: _readInt(data, 'queueIndex'),
@@ -60,7 +65,11 @@ class PodSession {
           : null,
       albumYear: data['albumYear'] is int ? data['albumYear'] as int : null,
       paletteIndex: _readInt(data, 'paletteIndex'),
-      equalizer: EqualizerSettings.fromJson(data['equalizer']),
+      equalizer: equalizer,
+      playbackModes: PlaybackModes.fromJson(
+        data['playbackModes'],
+        legacyShuffle: equalizer.shuffleMode,
+      ),
     );
   }
 
@@ -94,6 +103,11 @@ class PodSession {
     'albumArtwork': albumArtwork,
     'albumYear': albumYear,
     'paletteIndex': paletteIndex,
-    'equalizer': equalizer.toJson(),
+    'equalizer': {
+      ...equalizer.toJson(),
+      // Previous app versions only understood the two-state EQ toggle.
+      'shuffleAlbums': playbackModes.shuffle == PlaybackShuffle.albums,
+    },
+    'playbackModes': playbackModes.toJson(),
   });
 }

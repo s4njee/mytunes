@@ -93,7 +93,6 @@ class EqualizerSettings {
   Future<void> apply(
     DeviceLibrary library, {
     EqualizerSettings? previous,
-    bool applyShuffle = true,
   }) async {
     if (!listEquals(gains, previous?.gains)) await library.setEq(gains: gains);
     if (gapless != previous?.gapless ||
@@ -103,9 +102,6 @@ class EqualizerSettings {
         soundCheck: PlaybackSoundCheck.off,
         volumeLimit: volumeLimited ? _volumeCap : 1,
       );
-    }
-    if (applyShuffle && shuffleAlbums != previous?.shuffleAlbums) {
-      await library.setShuffle(mode: shuffleMode);
     }
   }
 }
