@@ -873,15 +873,12 @@ class _PairingCameraState extends State<PairingCamera> {
   @override
   void initState() {
     super.initState();
-    // A camera that neither runs nor reports an error would leave the screen
-    // on SCANNING forever; give up after a while and say what state it is in.
+    // Catch an idle scanner, but never time out while the platform is
+    // starting it. That includes waiting for the user at the permission prompt.
     _watchdog = Timer(const Duration(seconds: 8), () {
       final state = _controller.value;
-      if (!state.isRunning && state.error == null) {
-        _fail(
-          "The camera didn't start (initialized: ${state.isInitialized}, "
-          'starting: ${state.isStarting}).',
-        );
+      if (!state.isRunning && !state.isStarting && state.error == null) {
+        _fail("The camera didn't start. Try again or check camera access.");
       }
     });
   }
@@ -889,6 +886,7 @@ class _PairingCameraState extends State<PairingCamera> {
   void _fail(String message) {
     if (_reported || !mounted) return;
     _reported = true;
+    _watchdog?.cancel();
     debugPrint('Pairing camera: $message');
     widget.onFailed(message);
   }
@@ -901,8 +899,10 @@ class _PairingCameraState extends State<PairingCamera> {
   }
 
   @override
-  Widget build(BuildContext context) =>
-      Stack(fit: StackFit.expand, children: [_scanner(), _status()]);
+  Widget build(BuildContext context) => Stack(
+    fit: StackFit.expand,
+    children: [_scanner(), if (kDebugMode) _status()],
+  );
 
   /// What the camera reports, small along the bottom of the viewfinder, so a
   /// camera that runs but shows nothing can be told apart from one that never
@@ -943,6 +943,9 @@ class _PairingCameraState extends State<PairingCamera> {
     errorBuilder: (context, error) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (error.errorCode == MobileScannerErrorCode.permissionDenied) {
+          if (_reported || !mounted) return;
+          _reported = true;
+          _watchdog?.cancel();
           widget.onDenied();
         } else {
           final details = error.errorDetails;
