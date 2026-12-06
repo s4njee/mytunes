@@ -53,9 +53,14 @@ void main() {
         await tester.pump();
       }
 
-      Future<void> show(String label) async {
-        final finder = find.text(label);
-        for (var i = 0; i < 100 && finder.evaluate().isEmpty; i++) {
+      Future<void> show(String label, {bool inNowPlaying = false}) async {
+        final finder = inNowPlaying
+            ? find.descendant(
+                of: find.byType(NowPlaying),
+                matching: find.text(label),
+              )
+            : find.text(label);
+        for (var i = 0; i < 100 && finder.evaluate().length != 1; i++) {
           await tester.pump(const Duration(milliseconds: 40));
         }
         expect(
@@ -186,8 +191,8 @@ void main() {
       await select(3); // Songs.
       await show('Pod Fixture');
       await select(0);
+      await show('Pod Fixture', inNowPlaying: true);
       expect(navigation().screen, PodScreen.nowPlaying);
-      await show('Pod Fixture');
       await show('SHUF · RPT');
       if (screenshots) await binding.takeScreenshot('dark-playback-modes');
       wheel().onCentre!();
