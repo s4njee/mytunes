@@ -15,7 +15,10 @@ import 'support/wave.dart';
 void main() {
   IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async => RustLib.init());
+  registerDeviceBridgeTests();
+}
 
+void registerDeviceBridgeTests() {
   test('Rust ping returns pong', () {
     expect(core.ping(), 'pong');
     expect(core.coreVersion(), matches(RegExp(r'^\d+\.\d+\.\d+$')));

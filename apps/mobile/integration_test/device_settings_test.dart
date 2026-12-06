@@ -22,7 +22,10 @@ import 'support/wave.dart';
 void main() {
   final binding = IntegrationTestWidgetsFlutterBinding.ensureInitialized();
   setUpAll(() async => RustLib.init());
+  registerDeviceSettingsTests(binding);
+}
 
+void registerDeviceSettingsTests(IntegrationTestWidgetsFlutterBinding binding) {
   testWidgets('Settings and On-The-Go use the installed native library', (
     tester,
   ) async {

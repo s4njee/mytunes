@@ -263,7 +263,7 @@ jobs:
           api-level: 36
           target: google_apis
           arch: x86_64
-          script: cd apps/mobile && flutter test --no-pub integration_test -d emulator-5554
+          script: cd apps/mobile && flutter test --no-pub integration_test/native_suite_test.dart -d emulator-5554
 
   ios:
     name: iOS build (no codesign)
@@ -317,4 +317,5 @@ jobs:
         timeout-minutes: 20
         run: |
           xcrun simctl bootstatus "$MYTUNES_IOS_SIMULATOR_ID" -b
-          flutter test --no-pub integration_test -d "$MYTUNES_IOS_SIMULATOR_ID"
+          # Compile all native checks into one app instead of rebuilding it for each test file.
+          flutter test --no-pub integration_test/native_suite_test.dart -d "$MYTUNES_IOS_SIMULATOR_ID"
