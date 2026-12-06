@@ -114,9 +114,17 @@ void registerDeviceSettingsTests(IntegrationTestWidgetsFlutterBinding binding) {
       expect(wheel().onClickSound, isNull);
       expect(MtTheme.of(tester.element(find.text('SETTINGS'))), MtTheme.dark);
       if (screenshots) await binding.takeScreenshot('dark-settings');
+      await select(DeviceSetting.clicker.index);
+      await show('Both');
+      if (screenshots) await binding.takeScreenshot('dark-clicker');
+      await back();
       await choose(DeviceSetting.theme, ThemeMode.light.index);
       expect(MtTheme.of(tester.element(find.text('SETTINGS'))), MtTheme.light);
       if (screenshots) await binding.takeScreenshot('light-settings');
+      await select(DeviceSetting.clicker.index);
+      await show('Both');
+      if (screenshots) await binding.takeScreenshot('light-clicker');
+      await back();
 
       await select(DeviceSetting.about.index);
       final version = await const MethodChannel('mytunes/platform')
