@@ -136,7 +136,7 @@ export async function checkM5Library({ dbPath, sessionPath: s, wd, find, setting
       await exec(
         `Array.from(document.querySelectorAll('.appearance-options button')).find((button) => button.textContent.trim() === 'View as Songs').click();`,
       );
-      await find(".track-table .track-name");
+      await find('.track-table tr:has(input[aria-label="Sync First Light"]) .track-name:enabled');
       await exec(`
         const name = Array.from(document.querySelectorAll('.track-name')).find((button) => button.textContent.includes('First Light'));
         const dataTransfer = new DataTransfer();
