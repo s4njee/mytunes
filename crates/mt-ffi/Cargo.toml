@@ -39,6 +39,9 @@ mt-sync-server.workspace = true
 jni = "=0.22.4"
 ndk-context = "=0.1.1"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Storage_FileSystem"] }
+
 # Generated bridge code needs `unsafe`, so this crate doesn't inherit the
 # workspace's `unsafe_code = "deny"`.
 [lints.rust]

@@ -117,9 +117,19 @@ impl Default for SyncCancel {
 
 /// Capacity and free space of the volume holding `path` (the library folder),
 /// with the default space to leave free: 1 GB, or 10% on small volumes.
-// statvfs field widths differ by platform (u32 on iOS, u64 on Linux and Android).
-#[allow(clippy::unnecessary_cast)]
 pub fn sync_phone_storage(path: String) -> Result<PhoneStorage> {
+    let (capacity_bytes, free_bytes) = storage_bytes(&path)?;
+    Ok(PhoneStorage {
+        capacity_bytes,
+        free_bytes,
+        reserve_bytes: 1_000_000_000u64.min(capacity_bytes / 10),
+    })
+}
+
+// statvfs field widths differ by platform (u32 on iOS, u64 on Linux and Android).
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
+fn storage_bytes(path: &str) -> Result<(u64, u64)> {
     let c_path = std::ffi::CString::new(path).context("The library path contains a NUL byte")?;
     // SAFETY: `c_path` is a valid NUL-terminated string and `stats` is a
     // properly sized, zero-initialised out-parameter for statvfs.
@@ -132,13 +142,33 @@ pub fn sync_phone_storage(path: String) -> Result<PhoneStorage> {
         stats
     };
     let block = stats.f_frsize as u64;
-    let capacity_bytes = stats.f_blocks as u64 * block;
-    let free_bytes = stats.f_bavail as u64 * block;
-    Ok(PhoneStorage {
-        capacity_bytes,
-        free_bytes,
-        reserve_bytes: 1_000_000_000u64.min(capacity_bytes / 10),
-    })
+    Ok((stats.f_blocks as u64 * block, stats.f_bavail as u64 * block))
+}
+
+#[cfg(windows)]
+fn storage_bytes(path: &str) -> Result<(u64, u64)> {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    if path.contains('\0') {
+        bail!("The library path contains a NUL byte");
+    }
+    let path: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    let (mut capacity, mut free) = (0, 0);
+    // SAFETY: The input is NUL-terminated, and the two requested outputs are
+    // distinct writable u64s. The optional volume-wide free count is omitted.
+    if unsafe {
+        GetDiskFreeSpaceExW(
+            path.as_ptr(),
+            &mut free,
+            &mut capacity,
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error())
+            .context("Could not read the phone's free space");
+    }
+    Ok((capacity, free))
 }
 
 /// Generates a new identity for this phone (do this once, at first pairing).
@@ -467,7 +497,7 @@ mod tests {
     fn phone_storage_reads_the_volume() {
         let dir = tempfile::tempdir().expect("create a temporary directory");
         let storage =
-            sync_phone_storage(dir.path().to_string_lossy().into_owned()).expect("statvfs");
+            sync_phone_storage(dir.path().to_string_lossy().into_owned()).expect("volume storage");
         assert!(storage.capacity_bytes > 0 && storage.free_bytes <= storage.capacity_bytes);
         assert!(storage.reserve_bytes <= storage.capacity_bytes / 10);
     }
