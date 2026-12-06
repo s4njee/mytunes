@@ -150,6 +150,12 @@ void main() {
       await _select(tester, DeviceSetting.repeat.index);
       await _select(tester, 1); // One.
       await capture('${brightness.name}-settings');
+      await _select(tester, DeviceSetting.clicker.index);
+      for (final mode in WheelClicker.values) {
+        expect(find.text(mode.label), findsOneWidget);
+      }
+      await capture('${brightness.name}-clicker');
+      await _back(tester);
       await _back(tester);
       await _select(tester, 2); // Now Playing.
       expect(find.text('SHUF · RPT1'), findsOneWidget);
@@ -760,11 +766,21 @@ void main() {
     final messenger = tester.binding.defaultBinaryMessenger;
     const platform = MethodChannel('mytunes/platform');
     final aboutCalls = <String>[];
+    final wheelHaptics = <String>[];
     messenger.setMockMethodCallHandler(platform, (call) async {
       aboutCalls.add(call.method);
       return call.method == 'appVersion' ? '1.2.3' : true;
     });
     addTearDown(() => messenger.setMockMethodCallHandler(platform, null));
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'HapticFeedback.vibrate') {
+        wheelHaptics.add(call.arguments as String);
+      }
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
     await tester.pumpWidget(MyTunesPod(library: Future.value(library)));
     await tester.pumpAndSettle();
     await _enterMusic(tester, 2);
@@ -794,14 +810,38 @@ void main() {
     expect(library.volumeCap, 0.35);
     await choose(DeviceSetting.gapless, 0);
     expect(library.gapless, false);
-    await choose(DeviceSetting.clicker, WheelClicker.sound.index);
-    expect(_wheel(tester).haptics, isFalse);
-    _wheel(tester).onClickSound!();
-    await tester.pump();
-    expect(library.wheelClicks, 1);
-    await choose(DeviceSetting.clicker, WheelClicker.off.index);
-    expect(_wheel(tester).onClickSound, isNull);
-    expect(_wheel(tester).haptics, isFalse);
+    // The first drag uses the default Both. Repeat the same two real detents
+    // after changing the setting, measuring the bridge and haptics separately.
+    for (final mode in [
+      WheelClicker.both,
+      WheelClicker.sound,
+      WheelClicker.haptic,
+      WheelClicker.off,
+    ]) {
+      if (mode != WheelClicker.both) {
+        await choose(DeviceSetting.clicker, mode.index);
+      }
+      final startClicks = library.wheelClicks;
+      wheelHaptics.clear();
+      final centre = tester.getCenter(
+        find.descendant(
+          of: find.byType(ClickWheel),
+          matching: find.byType(Listener),
+        ),
+      );
+      final drag = await tester.startGesture(centre + const Offset(72, -85));
+      await drag.moveTo(centre + const Offset(102, -36));
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(library.wheelClicks - startClicks, mode.playsSound ? 2 : 0);
+      expect(
+        wheelHaptics,
+        List.filled(
+          mode.usesHaptics ? 2 : 0,
+          'HapticFeedbackType.selectionClick',
+        ),
+      );
+    }
 
     await _select(tester, DeviceSetting.about.index);
     expect(find.text('1.2.3'), findsOneWidget);

@@ -705,9 +705,10 @@ The packaged desktop smoke passed in both themes on WebKitGTK and WebView2. The 
 ### M6 — Retro polish & accessibility
 
 #### E12 Feel & delight
-- [ ] **E12.S1 Clicker.** As a user, I want an audible click on each wheel detent so that it feels like the real thing.
+- [x] **E12.S1 Clicker.** As a user, I want an audible click on each wheel detent so that it feels like the real thing.
   - AC1: Clicker setting (Sound / Haptic / Both / Off, default Both). The sound plays via the E4.S5 sfx channel. iOS respects the silent switch for the clicker.
   - AC2: The click is our own sound asset (synthesized or recorded by us; licence noted in `assets/LICENSES.md`).
+  - _Verified 2026-12-06: The existing E4.S5 sound path and M5 Settings picker cover the first story. New gesture tests check default Both and all four modes against real detents, separately counting sound requests and haptic calls. The original waveform and dual licence are documented in [the asset register](assets/LICENSES.md). The [E4.S5 physical iPhone check](docs/decisions/0018-e4s5-wheel-click.md) verified that Silent mode mutes the click while music continues. The installed Android test passed and the picker was checked in [light](design/wheel-clicker/android-light.png) and [dark](design/wheel-clicker/android-dark.png). [All nine CI checks](https://github.com/s4njee/mytunes/actions/runs/47655295375) passed, including native Android and iPhone Simulator integration._
 - [ ] **E12.S2 Wheel acceleration (opt-in).** As a user with a huge library, I want faster scrolling so that I don't spin forever.
   - AC1: An optional setting where sustained fast rotation (> 3 steps per 100 ms for > 500 ms) emits 2×, then 4× steps. Haptics fire per **emitted** step (handoff note). Default off, preserving the 1:1 handoff behaviour.
 - [ ] **E12.S3 EQ presets.** As a listener, I want named EQ presets so that I can switch sounds quickly.
