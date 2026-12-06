@@ -87,7 +87,8 @@ await new Promise((ready, reject) => {
   server.once("error", reject);
   server.listen(0, "127.0.0.1", ready);
 });
-const remote = `http://127.0.0.1:${server.address().port}/remote-test`;
+const remoteOrigin = `http://127.0.0.1:${server.address().port}`;
+const remotePage = `${remoteOrigin}/remote-test`;
 const driver = spawn("tauri-driver", ["--port", String(PORT)], {
   env: windows ? process.env : { ...process.env, XDG_DATA_HOME: appData, XDG_CONFIG_HOME: appData },
   stdio: ["ignore", "inherit", "inherit"],
@@ -247,9 +248,12 @@ try {
       document.body.append(image);
       setTimeout(() => done("no CSP violation"), 2000);
     `,
-    args: [remote],
+    args: [`${remoteOrigin}/remote-image`],
   });
-  if (violation !== "img-src") throw new Error(`Remote image protection: ${violation}`);
+  if (violation !== "img-src" || remoteRequests.length > 0)
+    throw new Error(
+      `Remote image protection: ${violation}, requests: ${remoteRequests.join(", ")}`,
+    );
 
   const locationBefore = await wd("POST", `${s}/execute/sync`, {
     script: "return window.location.href;",
@@ -257,16 +261,20 @@ try {
   });
   await wd("POST", `${s}/execute/sync`, {
     script: "window.location.href = arguments[0];",
-    args: [remote],
+    args: [remotePage],
   });
   await sleep(250);
-  // A driver can report an attempted navigation before the webview cancels
-  // it. Check the committed document and what the HTTP server received.
+  // WebView2 can issue a speculative GET before processing a cancellation
+  // (ICoreWebView2NavigationStartingEventArgs.Cancel). The current document
+  // must stay intact, and remote subresources must never reach the server.
   const locationAfter = await wd("POST", `${s}/execute/sync`, {
     script: "return window.location.href;",
     args: [],
   });
-  if (locationAfter !== locationBefore || remoteRequests.length > 0)
+  const unexpectedRequests = remoteRequests.filter(
+    (request) => !windows || request !== "GET /remote-test",
+  );
+  if (locationAfter !== locationBefore || unexpectedRequests.length > 0)
     throw new Error(
       `Remote navigation check failed: ${JSON.stringify({ locationBefore, locationAfter, remoteRequests })}`,
     );
