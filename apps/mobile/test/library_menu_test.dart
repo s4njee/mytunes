@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui' show ImageByteFormat, SemanticsAction, SemanticsRole;
 
-import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
+import 'package:flutter/rendering.dart'
+    show RenderParagraph, RenderRepaintBoundary;
 import 'package:flutter/services.dart'
     show FontLoader, MethodChannel, SystemChannels, rootBundle;
 import 'package:flutter/widgets.dart';
@@ -176,6 +177,12 @@ void main() {
       await _select(tester, DeviceSetting.wheelAcceleration.index);
       expect(find.text('Off'), findsOneWidget);
       expect(find.text('CURRENT'), findsOneWidget);
+      expect(
+        tester
+            .renderObject<RenderParagraph>(find.text('WHEEL ACCELERATION'))
+            .didExceedMaxLines,
+        isFalse,
+      );
       await capture('${brightness.name}-wheel-acceleration');
       await _back(tester);
       await _back(tester);

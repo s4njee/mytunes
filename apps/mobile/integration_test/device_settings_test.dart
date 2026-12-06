@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -91,6 +92,16 @@ void registerDeviceSettingsTests(IntegrationTestWidgetsFlutterBinding binding) {
         await select(index);
       }
 
+      Future<void> showAcceleration() async {
+        await select(DeviceSetting.wheelAcceleration.index);
+        await show('Off');
+        await show('On');
+        final title = tester.renderObject<RenderParagraph>(
+          find.text('WHEEL ACCELERATION'),
+        );
+        expect(title.didExceedMaxLines, isFalse);
+      }
+
       void expectRatingVisible() {
         final display = tester.getRect(find.byType(NowPlaying));
         final rating = tester.getRect(find.text('4 OF 5 STARS'));
@@ -118,9 +129,7 @@ void registerDeviceSettingsTests(IntegrationTestWidgetsFlutterBinding binding) {
       await show('Both');
       if (screenshots) await binding.takeScreenshot('dark-clicker');
       await back();
-      await select(DeviceSetting.wheelAcceleration.index);
-      await show('Off');
-      await show('On');
+      await showAcceleration();
       if (screenshots) await binding.takeScreenshot('dark-wheel-acceleration');
       await back();
       await choose(DeviceSetting.theme, ThemeMode.light.index);
@@ -130,9 +139,7 @@ void registerDeviceSettingsTests(IntegrationTestWidgetsFlutterBinding binding) {
       await show('Both');
       if (screenshots) await binding.takeScreenshot('light-clicker');
       await back();
-      await select(DeviceSetting.wheelAcceleration.index);
-      await show('Off');
-      await show('On');
+      await showAcceleration();
       if (screenshots) await binding.takeScreenshot('light-wheel-acceleration');
       await select(1);
 

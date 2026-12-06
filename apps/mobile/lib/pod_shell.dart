@@ -89,16 +89,18 @@ class PodDisplay extends StatelessWidget {
                     child: _eyebrow(colors.accent),
                   ),
                 ),
-                const SizedBox(width: MtSpace.rowGap),
-                Expanded(
-                  child: Text(
-                    metadata,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    textAlign: TextAlign.end,
-                    style: MtType.meta.copyWith(color: colors.textTertiary),
+                if (metadata.isNotEmpty) ...[
+                  const SizedBox(width: MtSpace.rowGap),
+                  Expanded(
+                    child: Text(
+                      metadata,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.end,
+                      style: MtType.meta.copyWith(color: colors.textTertiary),
+                    ),
                   ),
-                ),
+                ],
               ],
             ),
           ),
