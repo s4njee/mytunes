@@ -176,8 +176,14 @@ fn copy_then_retire(from: &Path, to: &Path) -> io::Result<()> {
     let mut name = to.as_os_str().to_owned();
     name.push(".migrating");
     let copying = PathBuf::from(name);
-    fs::copy(from, &copying)?;
-    fs::File::open(&copying)?.sync_all()?;
+    let mut source = fs::File::open(from)?;
+    let mut staged = fs::File::create(&copying)?;
+    io::copy(&mut source, &mut staged)?;
+    // Windows requires a writable handle for FlushFileBuffers. Close both
+    // handles before renaming the copy and retiring the original.
+    staged.sync_all()?;
+    drop(staged);
+    drop(source);
     fs::rename(&copying, to)?;
     fs::remove_file(from)
 }
