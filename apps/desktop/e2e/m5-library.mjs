@@ -119,6 +119,11 @@ export async function checkM5Library({ dbPath, sessionPath: s, wd, find, setting
     await click('dialog.get-info[open] form > .info-actions button[type="button"]');
 
     await click('summary[aria-label="Preferences"]');
+    const preferencesFit = await exec(`
+      const bounds = document.querySelector('.appearance[open] .appearance-options').getBoundingClientRect();
+      return bounds.top >= 0 && bounds.bottom <= window.innerHeight;
+    `);
+    if (!preferencesFit) throw new Error("The Preferences menu extends outside the window");
     await exec(
       `Array.from(document.querySelectorAll('.appearance-options button')).find((button) => button.textContent.trim() === 'View as Albums').click();`,
     );
@@ -141,6 +146,7 @@ export async function checkM5Library({ dbPath, sessionPath: s, wd, find, setting
       await exec(
         `Array.from(document.querySelectorAll('.appearance-options button')).find((button) => button.textContent.trim() === 'View as Songs').click();`,
       );
+      await click(".appearance[open] > summary");
       const dropped = await wd("POST", `${s}/execute/async`, {
         script: `const done = arguments[arguments.length - 1];
           let attempts = 60;
@@ -170,13 +176,13 @@ export async function checkM5Library({ dbPath, sessionPath: s, wd, find, setting
         let attempts = 60;
         const check = () => {
           const label = document.querySelector('.sync-music .sync-capacity figcaption')?.textContent;
-          if (label?.startsWith('Projected storage · 1 song') || attempts-- === 0) done(label);
+          if (label === 'Projected storage · 1 song' || attempts-- === 0) done(label);
           else setTimeout(check, 50);
         };
         check();`,
       args: [],
     });
-    if (!projected?.startsWith("Projected storage · 1 song"))
+    if (projected !== "Projected storage · 1 song")
       throw new Error(`Unexpected manual storage estimate: ${projected}`);
     await screenshot(`manual-${theme}`);
   }

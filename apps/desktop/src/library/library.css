@@ -796,6 +796,8 @@
   z-index: 2;
   inset: auto 0 calc(100% + var(--mt-desktop-space-small)) auto;
   min-inline-size: calc(var(--mt-desktop-size-volume) + var(--mt-desktop-space-small));
+  max-block-size: calc(100vh - var(--mt-desktop-size-footer) - 1rem);
+  overflow-y: auto;
   padding: var(--mt-desktop-space-tight);
   border: var(--rule);
   border-radius: var(--mt-desktop-radius-panel);

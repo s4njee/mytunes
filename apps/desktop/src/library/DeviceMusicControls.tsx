@@ -380,7 +380,9 @@ function ProjectedStorage(props: { estimate: MusicEstimate; capacity: number | n
       class="sync-capacity"
       data-over-capacity={props.estimate.extra_bytes > 0 ? "true" : undefined}
     >
-      <figcaption>Projected storage · {props.estimate.tracks} songs</figcaption>
+      <figcaption>
+        Projected storage · {props.estimate.tracks} {props.estimate.tracks === 1 ? "song" : "songs"}
+      </figcaption>
       <div class="sync-capacity-bar" aria-hidden="true">
         <span class="audio" style={{ "inline-size": percent(props.estimate.audio_bytes) }} />
         <span class="other" style={{ "inline-size": percent(props.estimate.other_bytes) }} />
