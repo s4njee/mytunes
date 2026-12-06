@@ -86,6 +86,7 @@ jobs:
           }
           EOF
           ALSA_CONFIG_PATH="$alsa_config" cargo test --locked -p mt-audio --test device -- --ignored --test-threads=1
+          ALSA_CONFIG_PATH="$alsa_config" cargo test --locked -p mt_ffi --lib sync_then_listen_then_sync_updates_desktop_plays -- --ignored
 
   desktop:
     name: Desktop app (${{ matrix.os }})
@@ -126,6 +127,8 @@ jobs:
         run: |
           if [ "$RUNNER_OS" = "Linux" ]; then
             pnpm tauri build --debug --bundles appimage
+          elif [ "$RUNNER_OS" = "Windows" ]; then
+            pnpm tauri build --debug --no-bundle --config e2e/tauri.windows-smoke.conf.json
           else
             pnpm tauri build --debug --no-bundle
           fi
@@ -135,6 +138,50 @@ jobs:
           sudo apt-get install -y webkit2gtk-driver xvfb
           cargo install tauri-driver --locked
           xvfb-run -a pnpm e2e
+      - name: WebView2 smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          MYTUNES_E2E_SCREENSHOTS: ${{ runner.temp }}/mytunes-sync-views
+        run: |
+          $toolDir = Join-Path $env:RUNNER_TEMP 'mytunes-webview2-tools'
+          $toolBin = Join-Path $toolDir 'bin'
+          cargo install tauri-driver --locked --root $toolDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Match the installed WebView2 runtime, which need not match Edge.
+          cargo install --git https://github.com/chippers/msedgedriver-tool --rev 8c4b34f51b45f5cf08013366d703de464ab871d1 --locked --root $toolDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $driverDir = Join-Path $env:RUNNER_TEMP 'mytunes-webview2-driver'
+          New-Item -ItemType Directory -Path $driverDir -Force | Out-Null
+          Push-Location $driverDir
+          try {
+            & (Join-Path $toolBin "msedgedriver-tool.exe")
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+          }
+          # Evergreen WebView2 ignores WebDriver's debugging arguments when
+          # the host is elevated (https://github.com/tauri-apps/wry/issues/1782).
+          winget install --id gerardog.gsudo --exact --source winget --accept-source-agreements --accept-package-agreements --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $machinePath = [Environment]::GetEnvironmentVariable('PATH', 'Machine')
+          $userPath = [Environment]::GetEnvironmentVariable('PATH', 'User')
+          $env:PATH = "$driverDir;$toolBin;$env:PATH;$machinePath;$userPath"
+          New-Item -ItemType Directory -Path $env:MYTUNES_E2E_SCREENSHOTS -Force | Out-Null
+          $runnerUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+          foreach ($dir in @($env:GITHUB_WORKSPACE, $env:MYTUNES_E2E_SCREENSHOTS)) {
+            icacls $dir /grant "$($runnerUser):(OI)(CI)M"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          gsudo --integrity Medium pwsh -NoProfile -Command 'pnpm e2e; exit $LASTEXITCODE'
+          exit $LASTEXITCODE
+      - name: Upload WebView2 sync screenshots
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: mytunes-webview2-sync-views
+          path: ${{ runner.temp }}/mytunes-sync-views/*.png
+          if-no-files-found: error
       - name: Upload Linux AppImage
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v7
@@ -188,6 +235,15 @@ jobs:
         with:
           key: android
       - run: flutter pub get
+      - name: Check Android release networking permission
+        run: |
+          python3 - <<'PY'
+          from xml.etree import ElementTree
+          manifest = ElementTree.parse('android/app/src/main/AndroidManifest.xml')
+          name = '{http://schemas.android.com/apk/res/android}name'
+          if not any(p.get(name) == 'android.permission.INTERNET' for p in manifest.findall('uses-permission')):
+              raise SystemExit('Wi-Fi sync needs INTERNET in the shared Android manifest, not only debug/profile.')
+          PY
       - run: flutter analyze
       - run: flutter test
       - run: flutter build apk --debug
@@ -207,7 +263,7 @@ jobs:
           api-level: 36
           target: google_apis
           arch: x86_64
-          script: cd apps/mobile && flutter test --no-pub integration_test -d emulator-5554
+          script: cd apps/mobile && flutter test --no-pub integration_test/native_suite_test.dart -d emulator-5554
 
   ios:
     name: iOS build (no codesign)
@@ -261,4 +317,5 @@ jobs:
         timeout-minutes: 20
         run: |
           xcrun simctl bootstatus "$MYTUNES_IOS_SIMULATOR_ID" -b
-          flutter test --no-pub integration_test -d "$MYTUNES_IOS_SIMULATOR_ID"
+          # Compile all native checks into one app instead of rebuilding it for each test file.
+          flutter test --no-pub integration_test/native_suite_test.dart -d "$MYTUNES_IOS_SIMULATOR_ID"

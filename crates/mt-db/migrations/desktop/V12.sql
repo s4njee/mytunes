@@ -1,0 +1,1 @@
+ALTER TABLE tracks ADD COLUMN artwork_edit_order INTEGER NOT NULL DEFAULT 0;

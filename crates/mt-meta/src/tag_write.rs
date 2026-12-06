@@ -23,7 +23,8 @@ use crate::metadata::read_track_from;
 use crate::scan::{FileStamp, ReadTrack};
 
 /// A field change in a tag edit.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Deserialize, specta::Type)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum TagEdit<T> {
     /// Preserve the field's current value.
     #[default]
@@ -35,7 +36,8 @@ pub enum TagEdit<T> {
 }
 
 /// Editable fields in a track's tags.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Deserialize, specta::Type)]
+#[serde(default)]
 pub struct TagEdits {
     /// Title.
     pub title: TagEdit<String>,
@@ -47,6 +49,16 @@ pub struct TagEdits {
     pub album_artist: TagEdit<String>,
     /// Genre.
     pub genre: TagEdit<String>,
+    /// Composer.
+    pub composer: TagEdit<String>,
+    /// Explicit title used for sorting.
+    pub sort_title: TagEdit<String>,
+    /// Explicit artist used for sorting.
+    pub sort_artist: TagEdit<String>,
+    /// Explicit album name used for sorting.
+    pub sort_album: TagEdit<String>,
+    /// Explicit album artist used for sorting.
+    pub sort_album_artist: TagEdit<String>,
     /// Four-digit year.
     pub year: TagEdit<u16>,
     /// Track number.
@@ -134,6 +146,11 @@ pub struct PublishedTagWrite {
 }
 
 impl PreparedTagWrite {
+    /// Location of the validated staged replacement until publication.
+    pub fn replacement_path(&self) -> &Path {
+        self.replacement.as_ref()
+    }
+
     /// Copy and edit the tags beside the original file, then verify the result.
     ///
     /// # Errors
@@ -319,6 +336,11 @@ fn update_tag(tag: &mut Tag, edits: &TagEdits, primary: bool) -> Result<bool, Ta
         (ItemKey::AlbumTitle, &edits.album),
         (ItemKey::AlbumArtist, &edits.album_artist),
         (ItemKey::Genre, &edits.genre),
+        (ItemKey::Composer, &edits.composer),
+        (ItemKey::TrackTitleSortOrder, &edits.sort_title),
+        (ItemKey::TrackArtistSortOrder, &edits.sort_artist),
+        (ItemKey::AlbumTitleSortOrder, &edits.sort_album),
+        (ItemKey::AlbumArtistSortOrder, &edits.sort_album_artist),
     ] {
         changed |= update_text(tag, key, edit, primary)?;
     }

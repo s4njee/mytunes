@@ -6,6 +6,9 @@
 // (`cargo install tauri-driver --locked`) and the platform WebDriver
 // (WebKitWebDriver on Linux, msedgedriver on Windows; macOS is unsupported).
 //
+// Windows builds need the disposable app identifier:
+// pnpm tauri build --debug --no-bundle --config e2e/tauri.windows-smoke.conf.json
+//
 // Usage: node e2e/smoke.mjs [path-to-app-binary]
 
 import { spawn } from "node:child_process";
@@ -13,6 +16,9 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { checkM5Library } from "./m5-library.mjs";
+import { checkPlaylistViews } from "./playlist-views.mjs";
+import { checkSyncViews } from "./sync-views.mjs";
 
 const exe = process.platform === "win32" ? ".exe" : "";
 const app = resolve(process.argv[2] ?? `../../target/debug/mytunes-desktop${exe}`);
@@ -56,10 +62,24 @@ async function waitForDriver() {
   throw new Error("tauri-driver did not start");
 }
 
-const appData = mkdtempSync(resolve(tmpdir(), "mytunes-e2e-"));
-let remoteRequests = 0;
-const server = createServer((_request, response) => {
-  remoteRequests += 1;
+const windows = process.platform === "win32";
+const testIdentifier = "io.github.s4njee.mytunes.e2e";
+if (windows && !process.env.APPDATA) throw new Error("Windows APPDATA is missing");
+const appData = windows
+  ? resolve(process.env.APPDATA, testIdentifier)
+  : mkdtempSync(resolve(tmpdir(), "mytunes-e2e-"));
+if (windows && existsSync(appData)) {
+  throw new Error(
+    `A Windows smoke-test profile already exists at ${appData}. Use a fresh profile.`,
+  );
+}
+const dbPath = resolve(
+  windows ? appData : resolve(appData, "io.github.s4njee.mytunes"),
+  "library.sqlite",
+);
+const remoteRequests = [];
+const server = createServer((request, response) => {
+  remoteRequests.push(`${request.method} ${request.url}`);
   response.writeHead(200, { "content-type": "text/html" });
   response.end("Remote content");
 });
@@ -67,9 +87,10 @@ await new Promise((ready, reject) => {
   server.once("error", reject);
   server.listen(0, "127.0.0.1", ready);
 });
-const remote = `http://127.0.0.1:${server.address().port}/remote-test`;
+const remoteOrigin = `http://127.0.0.1:${server.address().port}`;
+const remotePage = `${remoteOrigin}/remote-test`;
 const driver = spawn("tauri-driver", ["--port", String(PORT)], {
-  env: { ...process.env, XDG_DATA_HOME: appData, XDG_CONFIG_HOME: appData, APPDATA: appData },
+  env: windows ? process.env : { ...process.env, XDG_DATA_HOME: appData, XDG_CONFIG_HOME: appData },
   stdio: ["ignore", "inherit", "inherit"],
 });
 let session;
@@ -97,9 +118,51 @@ try {
     throw new Error(`element not found: ${css}`);
   };
 
-  const title = await wd("GET", `${s}/title`);
   await find(".track-table");
   await find(".library-summary");
+  // WebView2 can create a session before the app document has loaded.
+  const title = await wd("POST", `${s}/execute/sync`, {
+    script: "return document.title;",
+    args: [],
+  });
+  if (title !== "MyTunes") throw new Error(`Unexpected app title: ${JSON.stringify(title)}`);
+  if (!existsSync(dbPath)) {
+    throw new Error(`The app did not open the isolated test library at ${dbPath}`);
+  }
+
+  // Mocks bypass the packaged webview's app-command allowlist. Use the fresh
+  // app here to exercise both success and typed errors through real IPC.
+  const syncIpc = await wd("POST", `${s}/execute/async`, {
+    script: `
+      const done = arguments[arguments.length - 1];
+      const invoke = window.__TAURI_INTERNALS__.invoke;
+      const id = "00000000-0000-0000-0000-000000000001";
+      const kind = error => error?.kind ?? String(error);
+      (async () => {
+        const fixed = await invoke("sync_set_fixed_port", { port: 49179 });
+        const automatic = await invoke("sync_set_fixed_port", { port: null });
+        const online = await invoke("sync_devices_online");
+        const start = await invoke("sync_device_start", { id });
+        const get = await invoke("sync_device_music_get", { id }).then(() => "unexpected", kind);
+        const save = await invoke("sync_device_music_save", { id, settings: {} }).then(() => "unexpected", kind);
+        await invoke("sync_device_disconnect", { id });
+        return { fixed: fixed.fixed_port, automatic: automatic.fixed_port, online, start, get, save };
+      })().then(done, error => done({ message: kind(error) }));
+    `,
+    args: [],
+  });
+  if (
+    syncIpc.fixed !== 49179 ||
+    syncIpc.automatic !== null ||
+    !Array.isArray(syncIpc.online) ||
+    syncIpc.online.length !== 0 ||
+    syncIpc.start !== "offline" ||
+    syncIpc.get !== "library" ||
+    syncIpc.save !== "library"
+  ) {
+    throw new Error(`Unexpected sync IPC response: ${JSON.stringify(syncIpc)}`);
+  }
+  console.log("Packaged sync commands reached their handlers through the real webview");
 
   const ipc = await wd("POST", `${s}/execute/async`, {
     script: `
@@ -190,33 +253,55 @@ try {
       document.body.append(image);
       setTimeout(() => done("no CSP violation"), 2000);
     `,
-    args: [remote],
+    args: [`${remoteOrigin}/remote-image`],
   });
-  if (violation !== "img-src") throw new Error(`Remote image protection: ${violation}`);
+  if (violation !== "img-src" || remoteRequests.length > 0)
+    throw new Error(
+      `Remote image protection: ${violation}, requests: ${remoteRequests.join(", ")}`,
+    );
 
+  const locationBefore = await wd("POST", `${s}/execute/sync`, {
+    script: "return window.location.href;",
+    args: [],
+  });
   await wd("POST", `${s}/execute/sync`, {
     script: "window.location.href = arguments[0];",
-    args: [remote],
+    args: [remotePage],
   });
   await sleep(250);
-  const url = await wd("GET", `${s}/url`);
-  if (url === remote || remoteRequests !== 0)
-    throw new Error("The webview requested remote content");
+  // WebView2 can issue a speculative GET before processing a cancellation
+  // (ICoreWebView2NavigationStartingEventArgs.Cancel). The current document
+  // must stay intact, and remote subresources must never reach the server.
+  const locationAfter = await wd("POST", `${s}/execute/sync`, {
+    script: "return window.location.href;",
+    args: [],
+  });
+  const unexpectedRequests = remoteRequests.filter(
+    (request) => !windows || request !== "GET /remote-test",
+  );
+  if (locationAfter !== locationBefore || unexpectedRequests.length > 0)
+    throw new Error(
+      `Remote navigation check failed: ${JSON.stringify({ locationBefore, locationAfter, remoteRequests })}`,
+    );
 
   console.log(`window title: ${title}`);
   const message = await wd("GET", `${s}/element/${await find(".library-summary")}/text`);
   console.log(`library status: ${message}`);
+  await checkPlaylistViews({ sessionPath: s, wd, find, settings: saved });
+  await checkSyncViews({ dbPath, sessionPath: s, wd, find, settings: saved });
+  await checkM5Library({ dbPath, sessionPath: s, wd, find, settings: saved });
   console.log(
     "Typed IPC, player subscription, restored layout and remote content protection passed",
   );
-  ok = title === "MyTunes" && message === "0 songs, 0 min, 0 B";
+  if (message !== "0 songs, 0 min, 0 B") throw new Error(`Unexpected empty library: ${message}`);
+  ok = true;
 } catch (e) {
   console.error(e);
 } finally {
   if (session) await wd("DELETE", `/session/${session}`).catch(() => {});
   driver.kill();
   server.close();
-  rmSync(appData, { recursive: true, force: true });
+  rmSync(appData, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
 }
 
 console.log(ok ? "SMOKE OK" : "SMOKE FAILED");

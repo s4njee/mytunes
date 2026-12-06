@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
 use flutter_rust_bridge::frb;
-use mt_sync_client::device::{DeviceSession, Storage, SyncProgress, library_root, sync_device};
+use mt_sync_client::device::{DeviceSession, Storage, SyncProgress, sync_device};
 use mt_sync_client::identity::{ClientIdentity, parse_fingerprint};
 use mt_sync_client::{SyncClient, SyncError};
 use mt_sync_proto::wire::{PairRequest, PairingQr};
@@ -64,6 +64,8 @@ pub enum SyncStage {
     AlbumReady,
     /// Finished; the computer recorded the sync.
     Complete,
+    /// The pinned computer no longer authorizes this phone.
+    Revoked,
 }
 
 /// Sync progress for the sync screen (E9.S4).
@@ -113,6 +115,62 @@ impl Default for SyncCancel {
     }
 }
 
+/// Capacity and free space of the volume holding `path` (the library folder),
+/// with the default space to leave free: 1 GB, or 10% on small volumes.
+pub fn sync_phone_storage(path: String) -> Result<PhoneStorage> {
+    let (capacity_bytes, free_bytes) = storage_bytes(&path)?;
+    Ok(PhoneStorage {
+        capacity_bytes,
+        free_bytes,
+        reserve_bytes: 1_000_000_000u64.min(capacity_bytes / 10),
+    })
+}
+
+// statvfs field widths differ by platform (u32 on iOS, u64 on Linux and Android).
+#[cfg(unix)]
+#[allow(clippy::unnecessary_cast)]
+fn storage_bytes(path: &str) -> Result<(u64, u64)> {
+    let c_path = std::ffi::CString::new(path).context("The library path contains a NUL byte")?;
+    // SAFETY: `c_path` is a valid NUL-terminated string and `stats` is a
+    // properly sized, zero-initialised out-parameter for statvfs.
+    let stats = unsafe {
+        let mut stats: libc::statvfs = std::mem::zeroed();
+        if libc::statvfs(c_path.as_ptr(), &mut stats) != 0 {
+            return Err(std::io::Error::last_os_error())
+                .context("Could not read the phone's free space");
+        }
+        stats
+    };
+    let block = stats.f_frsize as u64;
+    Ok((stats.f_blocks as u64 * block, stats.f_bavail as u64 * block))
+}
+
+#[cfg(windows)]
+fn storage_bytes(path: &str) -> Result<(u64, u64)> {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+    if path.contains('\0') {
+        bail!("The library path contains a NUL byte");
+    }
+    let path: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+    let (mut capacity, mut free) = (0, 0);
+    // SAFETY: The input is NUL-terminated, and the two requested outputs are
+    // distinct writable u64s. The optional volume-wide free count is omitted.
+    if unsafe {
+        GetDiskFreeSpaceExW(
+            path.as_ptr(),
+            &mut free,
+            &mut capacity,
+            std::ptr::null_mut(),
+        )
+    } == 0
+    {
+        return Err(std::io::Error::last_os_error())
+            .context("Could not read the phone's free space");
+    }
+    Ok((capacity, free))
+}
+
 /// Generates a new identity for this phone (do this once, at first pairing).
 pub fn sync_new_identity(device_name: String) -> Result<SyncIdentity> {
     let identity =
@@ -153,6 +211,12 @@ fn explain(error: SyncError) -> anyhow::Error {
         SyncError::Status { status, message } if status == 401 => {
             anyhow!("This phone is no longer paired with that computer. Pair again. ({message})")
         }
+        SyncError::Status { status, .. } if status == 410 => {
+            anyhow!("This sync ended on the computer. Start a new sync to continue.")
+        }
+        SyncError::Status { status, .. } if status == 507 => {
+            anyhow!("Not enough space on this phone. Change the music selection on your computer.")
+        }
         SyncError::Status { status, .. } if status == 426 => {
             anyhow!("Update MyTunes so this phone and the computer use the same sync version.")
         }
@@ -192,12 +256,17 @@ pub fn sync_pair(
                     continue;
                 }
             };
-            if tokio::time::timeout(Duration::from_secs(4), client.hello())
-                .await
-                .is_err()
-            {
-                last = anyhow!("Can't reach {host}. Make sure the phone is on the same network.");
-                continue;
+            match tokio::time::timeout(Duration::from_secs(4), client.hello()).await {
+                Ok(Ok(hello)) if hello.library_id == qr.lib => {}
+                Ok(Ok(_)) => {
+                    last = anyhow!("The computer's library does not match this QR code.");
+                    continue;
+                }
+                _ => {
+                    last =
+                        anyhow!("Can't reach {host}. Make sure the phone is on the same network.");
+                    continue;
+                }
             }
             let paired = client
                 .pair(&PairRequest {
@@ -209,16 +278,17 @@ pub fn sync_pair(
                 })
                 .await;
             match paired {
-                Ok(response) => {
+                Ok(response) if response.library_id == qr.lib => {
                     return Ok(PairedComputer {
                         library_id: response.library_id.to_string(),
                         server_name: response.server_name,
                         host: host.clone(),
                         other_hosts: qr.hosts.iter().filter(|h| *h != host).cloned().collect(),
                         fingerprint: qr.fp.clone(),
-                        device_id: device_id.to_string(),
+                        device_id: response.device_id.unwrap_or(device_id).to_string(),
                     });
                 }
+                Ok(_) => bail!("The computer's library does not match this QR code."),
                 Err(SyncError::Status { status, .. }) if status == 401 => {
                     bail!("The computer refused this code. Choose New Code and scan again.")
                 }
@@ -226,6 +296,29 @@ pub fn sync_pair(
             }
         }
         Err(last)
+    })
+}
+
+/// Reports foreground presence and checks for a requested sync. A missed
+/// check is not a pairing error and does not interrupt the user.
+pub fn sync_poll_desktop(
+    computer: PairedComputer,
+    identity: SyncIdentity,
+    allow_auto: bool,
+) -> Result<Option<String>> {
+    let pin = parse_fingerprint(&computer.fingerprint).context("Invalid saved TLS pin")?;
+    let phone = identity_of(&identity);
+    runtime()?.block_on(async {
+        for host in std::iter::once(&computer.host).chain(&computer.other_hosts) {
+            if let Ok(client) = SyncClient::new(host, pin, &phone)
+                && let Ok(Ok(status)) =
+                    tokio::time::timeout(Duration::from_secs(2), client.poll_device(allow_auto))
+                        .await
+            {
+                return Ok(status.start_sync.map(|id| id.to_string()));
+            }
+        }
+        Ok(None)
     })
 }
 
@@ -242,13 +335,17 @@ pub fn sync_run(
 ) -> Result<()> {
     let pin = parse_fingerprint(&computer.fingerprint)
         .context("The saved computer is damaged. Pair again.")?;
+    let library_id = Uuid::parse_str(&computer.library_id)
+        .context("The saved computer is damaged. Pair again.")?;
     let device_id = Uuid::parse_str(&computer.device_id)
         .context("The saved computer is damaged. Pair again.")?;
     let phone = identity_of(&identity);
     let db_path = std::path::PathBuf::from(db_path);
-    let root = library_root(&db_path);
+    let root = crate::media_storage::root_for_sync(&db_path)?;
     let cancel = cancel.0.clone();
-    cancel.store(false, Ordering::Relaxed);
+    if cancel.load(Ordering::Relaxed) {
+        return Err(explain(SyncError::Cancelled));
+    }
     runtime()?.block_on(async {
         let hosts = std::iter::once(&computer.host).chain(&computer.other_hosts);
         let mut client = None;
@@ -256,7 +353,7 @@ pub fn sync_run(
             let candidate = SyncClient::new(host, pin, &phone).map_err(explain)?;
             if matches!(
                 tokio::time::timeout(Duration::from_secs(4), candidate.hello()).await,
-                Ok(Ok(_))
+                Ok(Ok(hello)) if hello.library_id == library_id
             ) {
                 client = Some(candidate);
                 break;
@@ -277,7 +374,7 @@ pub fn sync_run(
             },
             concurrency: 4,
         };
-        let summary = sync_device(&client, &db_path, &root, &session, cancel, |progress| {
+        let result = sync_device(&client, &db_path, &root, &session, cancel, |progress| {
             let blank = |stage| SyncUpdate {
                 stage,
                 files_done: 0,
@@ -320,8 +417,24 @@ pub fn sync_run(
             // A closed stream means the screen went away; the sync carries on.
             let _ = sink.add(update);
         })
-        .await
-        .map_err(explain)?;
+        .await;
+        let summary = match result {
+            Ok(summary) => summary,
+            Err(SyncError::Status { status, .. }) if status == 401 => {
+                let _ = sink.add(SyncUpdate {
+                    stage: SyncStage::Revoked,
+                    files_done: 0,
+                    files_total: 0,
+                    bytes_done: 0,
+                    bytes_total: 0,
+                    removed: 0,
+                    title: None,
+                    report: None,
+                });
+                return Ok(());
+            }
+            Err(error) => return Err(explain(error)),
+        };
         let report = SyncReport {
             albums: summary.batches,
             added: summary.added,
@@ -378,6 +491,38 @@ mod tests {
             .begin_pairing(hosts, Duration::from_secs(300))
             .to_qr_text();
         (rt, server, qr, dir)
+    }
+
+    #[test]
+    fn phone_storage_reads_the_volume() {
+        let dir = tempfile::tempdir().expect("create a temporary directory");
+        let storage =
+            sync_phone_storage(dir.path().to_string_lossy().into_owned()).expect("volume storage");
+        assert!(storage.capacity_bytes > 0 && storage.free_bytes <= storage.capacity_bytes);
+        assert!(storage.reserve_bytes <= storage.capacity_bytes / 10);
+    }
+
+    #[test]
+    fn rejects_a_qr_for_the_wrong_library_without_consuming_it() {
+        let (rt, server, text, _dir) = server_and_code(None);
+        let mut qr = PairingQr::from_qr_text(&text).expect("QR payload");
+        qr.lib = Uuid::new_v4();
+        let identity = sync_new_identity("Phone".into()).expect("identity");
+        let error = sync_pair(
+            qr.to_qr_text(),
+            identity,
+            "Phone".into(),
+            "ios".into(),
+            None,
+        )
+        .err()
+        .expect("mismatched library");
+        assert!(error.to_string().contains("does not match"), "{error}");
+
+        let identity = sync_new_identity("Phone".into()).expect("identity");
+        sync_pair(text, identity, "Phone".into(), "ios".into(), None)
+            .expect("the QR token remains usable");
+        rt.block_on(server.stop());
     }
 
     #[test]

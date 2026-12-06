@@ -109,10 +109,22 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AlbumId dco_decode_album_id(dynamic raw);
 
   @protected
+  AlphabetAnchor dco_decode_alphabet_anchor(dynamic raw);
+
+  @protected
+  AlphabetList dco_decode_alphabet_list(dynamic raw);
+
+  @protected
   bool dco_decode_bool(dynamic raw);
 
   @protected
   AlbumId dco_decode_box_autoadd_album_id(dynamic raw);
+
+  @protected
+  bool dco_decode_box_autoadd_bool(dynamic raw);
+
+  @protected
+  BrowseFilter dco_decode_box_autoadd_browse_filter(dynamic raw);
 
   @protected
   int dco_decode_box_autoadd_i_32(dynamic raw);
@@ -143,6 +155,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int dco_decode_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  int dco_decode_box_autoadd_u_8(dynamic raw);
+
+  @protected
+  BrowseFacet dco_decode_browse_facet(dynamic raw);
+
+  @protected
+  BrowseFilter dco_decode_browse_filter(dynamic raw);
+
+  @protected
+  BrowseGroup dco_decode_browse_group(dynamic raw);
 
   @protected
   DevImportReport dco_decode_dev_import_report(dynamic raw);
@@ -187,6 +211,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String> dco_decode_list_String(dynamic raw);
 
   @protected
+  List<AlphabetAnchor> dco_decode_list_alphabet_anchor(dynamic raw);
+
+  @protected
+  List<BrowseGroup> dco_decode_list_browse_group(dynamic raw);
+
+  @protected
   List<DeviceAlbum> dco_decode_list_device_album(dynamic raw);
 
   @protected
@@ -211,6 +241,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? dco_decode_opt_String(dynamic raw);
 
   @protected
+  AlbumId? dco_decode_opt_box_autoadd_album_id(dynamic raw);
+
+  @protected
+  bool? dco_decode_opt_box_autoadd_bool(dynamic raw);
+
+  @protected
   int? dco_decode_opt_box_autoadd_i_32(dynamic raw);
 
   @protected
@@ -224,6 +260,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int? dco_decode_opt_box_autoadd_u_32(dynamic raw);
+
+  @protected
+  int? dco_decode_opt_box_autoadd_u_8(dynamic raw);
 
   @protected
   PairedComputer dco_decode_paired_computer(dynamic raw);
@@ -353,10 +392,24 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   AlbumId sse_decode_album_id(SseDeserializer deserializer);
 
   @protected
+  AlphabetAnchor sse_decode_alphabet_anchor(SseDeserializer deserializer);
+
+  @protected
+  AlphabetList sse_decode_alphabet_list(SseDeserializer deserializer);
+
+  @protected
   bool sse_decode_bool(SseDeserializer deserializer);
 
   @protected
   AlbumId sse_decode_box_autoadd_album_id(SseDeserializer deserializer);
+
+  @protected
+  bool sse_decode_box_autoadd_bool(SseDeserializer deserializer);
+
+  @protected
+  BrowseFilter sse_decode_box_autoadd_browse_filter(
+    SseDeserializer deserializer,
+  );
 
   @protected
   int sse_decode_box_autoadd_i_32(SseDeserializer deserializer);
@@ -397,6 +450,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int sse_decode_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  int sse_decode_box_autoadd_u_8(SseDeserializer deserializer);
+
+  @protected
+  BrowseFacet sse_decode_browse_facet(SseDeserializer deserializer);
+
+  @protected
+  BrowseFilter sse_decode_browse_filter(SseDeserializer deserializer);
+
+  @protected
+  BrowseGroup sse_decode_browse_group(SseDeserializer deserializer);
 
   @protected
   DevImportReport sse_decode_dev_import_report(SseDeserializer deserializer);
@@ -441,6 +506,14 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   List<String> sse_decode_list_String(SseDeserializer deserializer);
 
   @protected
+  List<AlphabetAnchor> sse_decode_list_alphabet_anchor(
+    SseDeserializer deserializer,
+  );
+
+  @protected
+  List<BrowseGroup> sse_decode_list_browse_group(SseDeserializer deserializer);
+
+  @protected
   List<DeviceAlbum> sse_decode_list_device_album(SseDeserializer deserializer);
 
   @protected
@@ -469,6 +542,12 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   String? sse_decode_opt_String(SseDeserializer deserializer);
 
   @protected
+  AlbumId? sse_decode_opt_box_autoadd_album_id(SseDeserializer deserializer);
+
+  @protected
+  bool? sse_decode_opt_box_autoadd_bool(SseDeserializer deserializer);
+
+  @protected
   int? sse_decode_opt_box_autoadd_i_32(SseDeserializer deserializer);
 
   @protected
@@ -486,6 +565,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   int? sse_decode_opt_box_autoadd_u_32(SseDeserializer deserializer);
+
+  @protected
+  int? sse_decode_opt_box_autoadd_u_8(SseDeserializer deserializer);
 
   @protected
   PairedComputer sse_decode_paired_computer(SseDeserializer deserializer);
@@ -631,10 +713,28 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_album_id(AlbumId self, SseSerializer serializer);
 
   @protected
+  void sse_encode_alphabet_anchor(
+    AlphabetAnchor self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_alphabet_list(AlphabetList self, SseSerializer serializer);
+
+  @protected
   void sse_encode_bool(bool self, SseSerializer serializer);
 
   @protected
   void sse_encode_box_autoadd_album_id(AlbumId self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_bool(bool self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_box_autoadd_browse_filter(
+    BrowseFilter self,
+    SseSerializer serializer,
+  );
 
   @protected
   void sse_encode_box_autoadd_i_32(int self, SseSerializer serializer);
@@ -691,6 +791,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_box_autoadd_u_32(int self, SseSerializer serializer);
 
   @protected
+  void sse_encode_box_autoadd_u_8(int self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_browse_facet(BrowseFacet self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_browse_filter(BrowseFilter self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_browse_group(BrowseGroup self, SseSerializer serializer);
+
+  @protected
   void sse_encode_dev_import_report(
     DevImportReport self,
     SseSerializer serializer,
@@ -742,6 +854,18 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_list_String(List<String> self, SseSerializer serializer);
 
   @protected
+  void sse_encode_list_alphabet_anchor(
+    List<AlphabetAnchor> self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_list_browse_group(
+    List<BrowseGroup> self,
+    SseSerializer serializer,
+  );
+
+  @protected
   void sse_encode_list_device_album(
     List<DeviceAlbum> self,
     SseSerializer serializer,
@@ -781,6 +905,15 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
   void sse_encode_opt_String(String? self, SseSerializer serializer);
 
   @protected
+  void sse_encode_opt_box_autoadd_album_id(
+    AlbumId? self,
+    SseSerializer serializer,
+  );
+
+  @protected
+  void sse_encode_opt_box_autoadd_bool(bool? self, SseSerializer serializer);
+
+  @protected
   void sse_encode_opt_box_autoadd_i_32(int? self, SseSerializer serializer);
 
   @protected
@@ -803,6 +936,9 @@ abstract class RustLibApiImplPlatform extends BaseApiImpl<RustLibWire> {
 
   @protected
   void sse_encode_opt_box_autoadd_u_32(int? self, SseSerializer serializer);
+
+  @protected
+  void sse_encode_opt_box_autoadd_u_8(int? self, SseSerializer serializer);
 
   @protected
   void sse_encode_paired_computer(

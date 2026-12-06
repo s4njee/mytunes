@@ -7,11 +7,37 @@ import 'wheel_item_semantics.dart';
 import 'wheel_list.dart';
 
 enum LibraryMenuItem {
+  music('Music', PodScreen.music),
+  shuffleSongs('Shuffle Songs', PodScreen.nowPlaying),
   nowPlaying('Now Playing', PodScreen.nowPlaying),
+  playlists('Playlists', PodScreen.browse),
+  artists('Artists', PodScreen.browse),
   albums('Albums', PodScreen.albums),
   songs('Songs', PodScreen.songs),
+  genres('Genres', PodScreen.browse),
+  composers('Composers', PodScreen.browse),
   queue('Queue', PodScreen.queue),
-  equalizer('Equalizer', PodScreen.equalizer);
+  equalizer('Equalizer', PodScreen.equalizer),
+  settings('Settings', PodScreen.settings),
+  sync('Sync', PodScreen.sync);
+
+  /// The Menu without the Sync row (no computer paired yet).
+  static const unpaired = [
+    music,
+    shuffleSongs,
+    nowPlaying,
+    queue,
+    equalizer,
+    settings,
+  ];
+  static const musicItems = [
+    playlists,
+    artists,
+    albums,
+    songs,
+    genres,
+    composers,
+  ];
 
   const LibraryMenuItem(this.label, this.destination);
   final String label;
@@ -28,7 +54,17 @@ class LibraryMenu extends StatelessWidget {
     required this.hasPlayed,
     required this.onSelect,
     required this.onActivate,
+    this.items = LibraryMenuItem.unpaired,
+    this.syncLabel,
+    this.syncDetail,
   });
+
+  /// Rows in order; includes [LibraryMenuItem.sync] once a computer is paired.
+  final List<LibraryMenuItem> items;
+
+  /// "Sync with `computer`" and its age, for the Sync row.
+  final String? syncLabel;
+  final String? syncDetail;
 
   final int selection;
   final int? albums;
@@ -40,22 +76,31 @@ class LibraryMenu extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => WheelList(
-    count: LibraryMenuItem.values.length,
+    count: items.length,
     selection: selection,
     rowHeight: MtSize.menuRow,
     topPadding: 6,
     itemBuilder: (context, index) {
-      final item = LibraryMenuItem.values[index];
-      return _MenuRow(
-        label: item.label,
-        count: switch (item) {
-          LibraryMenuItem.albums => albums,
-          LibraryMenuItem.songs => songs,
-          LibraryMenuItem.queue => queueLength,
-          _ => null,
-        },
+      final item = items[index];
+      return PodMenuRow(
+        label: item == LibraryMenuItem.sync
+            ? syncLabel ?? item.label
+            : item.label,
+        detail: item == LibraryMenuItem.sync
+            ? syncDetail
+            : switch (item) {
+                LibraryMenuItem.albums => albums,
+                LibraryMenuItem.songs => songs,
+                LibraryMenuItem.queue => queueLength,
+                _ => null,
+              }?.toString(),
+        total: items.length,
         selected: index == selection,
-        enabled: item != LibraryMenuItem.nowPlaying || hasPlayed,
+        enabled: switch (item) {
+          LibraryMenuItem.nowPlaying => hasPlayed,
+          LibraryMenuItem.shuffleSongs => (songs ?? 0) > 0,
+          _ => true,
+        },
         index: index,
         onSelect: () => onSelect(index),
         onActivate: () => onActivate(index),
@@ -64,24 +109,31 @@ class LibraryMenu extends StatelessWidget {
   );
 }
 
-class _MenuRow extends StatelessWidget {
-  const _MenuRow({
+/// A Menu row: dot, label and an optional mono detail, with the theme's
+/// selection treatment. Also used for choices in pairing and sync.
+class PodMenuRow extends StatelessWidget {
+  const PodMenuRow({
+    super.key,
     required this.label,
-    required this.count,
+    required this.detail,
+    required this.total,
     required this.selected,
     required this.enabled,
     required this.index,
     required this.onSelect,
     required this.onActivate,
+    this.flash = false,
   });
 
   final String label;
-  final int? count;
+  final String? detail;
+  final int total;
   final bool selected;
   final bool enabled;
   final int index;
   final VoidCallback onSelect;
   final VoidCallback onActivate;
+  final bool flash;
 
   @override
   Widget build(BuildContext context) {
@@ -92,9 +144,9 @@ class _MenuRow extends StatelessWidget {
         : MtRadius.selectedRowLight;
     final labelColor = selected ? colors.selectedRowText : colors.textMenu;
     return WheelItemSemantics(
-      label: count == null ? label : '$label, $count',
+      label: detail == null ? label : '$label, $detail',
       number: index + 1,
-      total: LibraryMenuItem.values.length,
+      total: total,
       selected: selected,
       enabled: enabled,
       onSelect: onSelect,
@@ -102,6 +154,7 @@ class _MenuRow extends StatelessWidget {
       child: DecoratedBox(
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(radius),
+          border: flash ? Border.all(color: colors.accent, width: 2) : null,
           color: selected ? colors.selectedRowBg : null,
         ),
         child: Padding(
@@ -129,9 +182,9 @@ class _MenuRow extends StatelessWidget {
                   ),
                 ),
               ),
-              if (count case final value?)
+              if (detail case final value?)
                 Text(
-                  '$value',
+                  value,
                   style: MtType.timecode.copyWith(
                     color: selected
                         ? colors.selectedRowSecondary

@@ -3,8 +3,8 @@
 use std::path::Path;
 
 use rusqlite::types::{FromSql, FromSqlError, FromSqlResult, ValueRef};
-use rusqlite::{Connection, OptionalExtension, params};
-use serde_json::{Map, Value};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::DbError;
@@ -15,6 +15,10 @@ const DEVICE_SCHEMA: Schema = Schema {
     migrations: &[
         (1, include_str!("../migrations/device/V1.sql")),
         (2, include_str!("../migrations/device/V2.sql")),
+        (3, include_str!("../migrations/device/V3.sql")),
+        (4, include_str!("../migrations/device/V4.sql")),
+        (5, include_str!("../migrations/device/V5.sql")),
+        (6, include_str!("../migrations/device/V6.sql")),
     ],
 };
 
@@ -147,11 +151,97 @@ impl<'db> DeviceStore<'db> {
         // One bound value avoids SQLite's parameter limit on large batches.
         let hex_ids: Vec<_> = ids.iter().map(|id| id.simple().to_string()).collect();
         let count = self.db.execute(
-            "UPDATE events SET acked = 1
+            "UPDATE events SET acked = 1,
+                 acknowledged_at = CAST(unixepoch('subsec') * 1000 AS INTEGER)
              WHERE acked = 0 AND event_id IN (SELECT unhex(value) FROM json_each(?1))",
             [serde_json::to_string(&hex_ids)?],
         )?;
         Ok(count)
+    }
+
+    /// Removes receipts at least 30 days after their first acknowledgement.
+    pub fn prune_events(&self) -> Result<usize, DeviceStoreError> {
+        Ok(self.db.execute(
+            "DELETE FROM events WHERE acked = 1
+                AND acknowledged_at <= CAST(unixepoch('subsec') * 1000 AS INTEGER) - 2592000000",
+            [],
+        )?)
+    }
+
+    /// Appends known device tracks in the requested order, retaining repeats.
+    /// Missing tracks and IDs that cannot be uploaded are ignored.
+    pub fn append_on_the_go(&self, track_ids: &[String]) -> Result<usize, DeviceStoreError> {
+        let uploadable: Vec<_> = track_ids
+            .iter()
+            .filter(|id| Uuid::parse_str(id).is_ok())
+            .collect();
+        Ok(self.db.execute(
+            "INSERT INTO on_the_go_items (track_id)
+             SELECT t.id FROM json_each(?1) item JOIN tracks t ON t.id = item.value
+             ORDER BY item.key",
+            [serde_json::to_string(&uploadable)?],
+        )?)
+    }
+
+    /// Reads the current draft in append order, including duplicate tracks.
+    pub fn on_the_go_ids(&self) -> Result<Vec<String>, DeviceStoreError> {
+        Ok(self
+            .db
+            .prepare_cached("SELECT track_id FROM on_the_go_items ORDER BY position")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Clears the visible draft without canceling a snapshot already handed to sync.
+    pub fn clear_on_the_go(&self) -> Result<usize, DeviceStoreError> {
+        Ok(self.db.execute("DELETE FROM on_the_go_items", [])?)
+    }
+
+    /// Moves a snapshot of the current draft to the sync outbox. Its event ID
+    /// stays stable on retry, and its rows stay visible until acknowledged.
+    pub fn stage_on_the_go(&self) -> Result<Option<Uuid>, DeviceStoreError> {
+        let tx = Transaction::new_unchecked(self.db, TransactionBehavior::Immediate)?;
+        let prior = tx
+            .query_row(
+                "SELECT event_id FROM on_the_go_upload WHERE singleton = 1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if prior.is_some() {
+            tx.commit()?;
+            return Ok(prior);
+        }
+        let entries: Vec<(i64, String)> = tx
+            .prepare_cached("SELECT position, track_id FROM on_the_go_items ORDER BY position")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let Some((through, _)) = entries.last() else {
+            tx.commit()?;
+            return Ok(None);
+        };
+        let tracks: Vec<_> = entries.iter().map(|(_, track)| track).collect();
+        let id = Uuid::now_v7();
+        let ts = tx.query_row(
+            "SELECT CAST(unixepoch('subsec') * 1000 AS INTEGER)",
+            [],
+            |row| row.get(0),
+        )?;
+        let mut payload = Map::new();
+        payload.insert("otg_id".into(), Value::String(id.to_string()));
+        payload.insert("tracks".into(), json!(tracks));
+        DeviceStore::new(&tx).append_event(&DeviceEvent {
+            event_id: id,
+            ts,
+            kind: DeviceEventKind::OnTheGo,
+            payload,
+        })?;
+        tx.execute(
+            "INSERT INTO on_the_go_upload VALUES (1, ?1, ?2)",
+            params![id, through],
+        )?;
+        tx.commit()?;
+        Ok(Some(id))
     }
 
     /// Reads one state key. A stored JSON null is distinct from a missing key.

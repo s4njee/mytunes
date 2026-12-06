@@ -23,6 +23,7 @@ class AlbumsGrid extends StatefulWidget {
     required this.selection,
     required this.onSelect,
     required this.onActivate,
+    this.flashIndex,
   });
 
   final Future<DeviceLibrary> library;
@@ -31,6 +32,7 @@ class AlbumsGrid extends StatefulWidget {
   final int selection;
   final ValueChanged<int> onSelect;
   final ValueChanged<int> onActivate;
+  final int? flashIndex;
 
   @override
   State<AlbumsGrid> createState() => _AlbumsGridState();
@@ -132,6 +134,7 @@ class _AlbumsGridState extends State<AlbumsGrid> {
                 index: index,
                 count: widget.count,
                 selected: index == widget.selection,
+                flash: index == widget.flashIndex,
                 artworkPath: _artworkFor(album.artworkId),
                 width: width,
                 onSelect: () => widget.onSelect(index),
@@ -154,6 +157,7 @@ class _AlbumTile extends StatelessWidget {
     required this.index,
     required this.count,
     required this.selected,
+    required this.flash,
     required this.artworkPath,
     required this.width,
     required this.onSelect,
@@ -164,6 +168,7 @@ class _AlbumTile extends StatelessWidget {
   final int index;
   final int count;
   final bool selected;
+  final bool flash;
   final Future<String?>? artworkPath;
   final double width;
   final VoidCallback onSelect;
@@ -202,8 +207,11 @@ class _AlbumTile extends StatelessWidget {
                     blurRadius: dark ? 20 : 16,
                     offset: Offset(0, dark ? 8 : 6),
                   ),
-                  if (selected)
-                    BoxShadow(color: colors.accent, spreadRadius: 2),
+                  if (selected || flash)
+                    BoxShadow(
+                      color: colors.accent,
+                      spreadRadius: flash ? 4 : 2,
+                    ),
                 ],
               ),
               child: CoverArt(

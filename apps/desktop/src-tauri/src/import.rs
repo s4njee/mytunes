@@ -23,6 +23,7 @@ const QUIET_PERIOD: Duration = Duration::from_secs(2);
 enum Preference {
     Read,
     CopyFiles(bool),
+    Organize(bool),
     AddWatch(PathBuf),
     RemoveWatch(PathBuf),
 }
@@ -187,6 +188,10 @@ impl Worker {
                 settings.copy_files = copy_files;
                 self.importer.save(settings.clone())?;
             }
+            Preference::Organize(enabled) => {
+                settings.organize_media = enabled;
+                self.importer.save(settings.clone())?;
+            }
             Preference::AddWatch(path) => {
                 let root = path.canonicalize().map_err(|_| AppError::WatchFolder)?;
                 if !root.is_dir() || root.to_str().is_none() {
@@ -288,6 +293,16 @@ pub async fn import_set_copy(
     copy_files: bool,
 ) -> Result<ImportSettings, AppError> {
     service.preference(Preference::CopyFiles(copy_files)).await
+}
+
+/// Keep managed copies organized on import and on later tag edits.
+#[tauri::command]
+#[specta::specta]
+pub async fn import_set_organize(
+    service: State<'_, ImportService>,
+    enabled: bool,
+) -> Result<ImportSettings, AppError> {
+    service.preference(Preference::Organize(enabled)).await
 }
 
 /// Choose a folder with the native picker and start watching it.

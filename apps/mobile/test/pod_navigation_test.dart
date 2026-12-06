@@ -46,7 +46,7 @@ void main() {
     expect(tester.getCenter(button), deckPosition);
   });
 
-  testWidgets('MENU resets the root after multiple pushes', (tester) async {
+  testWidgets('MENU restores the parent and its selection', (tester) async {
     await tester.pumpWidget(_app());
     final navigation = tester.state<PodNavigationState>(
       find.byType(PodNavigation),
@@ -66,9 +66,34 @@ void main() {
 
     await tester.tap(button);
     await _finishSlide(tester);
-    expect(find.text('menu: 0'), findsOneWidget);
-    expect(find.text('queue: 4'), findsNothing);
+    expect(find.text('queue: 4'), findsOneWidget);
     expect(find.text('nowPlaying: 0'), findsNothing);
+
+    await tester.tap(button);
+    await _finishSlide(tester);
+    expect(find.text('menu: 3'), findsOneWidget);
+    expect(find.text('queue: 4'), findsNothing);
+  });
+
+  testWidgets('nested browse entries keep independent payloads and cursors', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_app());
+    final navigation = tester.state<PodNavigationState>(
+      find.byType(PodNavigation),
+    );
+    navigation.push(PodScreen.browse, selection: 3, payload: 'Artists');
+    await _finishSlide(tester);
+    navigation.push(PodScreen.browse, payload: 'The Beatles');
+    await tester.pump();
+    expect(find.text('browse: 3, Artists'), findsOneWidget);
+    expect(find.text('browse: 0, The Beatles'), findsOneWidget);
+    await _finishSlide(tester);
+
+    await tester.tap(find.byKey(_menuButton));
+    await _finishSlide(tester);
+    expect(find.text('browse: 3, Artists'), findsOneWidget);
+    expect(find.text('browse: 0, The Beatles'), findsNothing);
   });
 
   testWidgets('MENU can reverse an in-flight push', (tester) async {
@@ -104,7 +129,7 @@ void main() {
 
     await tester.binding.handlePopRoute();
     await _finishSlide(tester);
-    expect(find.text('menu: 0'), findsOneWidget);
+    expect(find.text('menu: 4'), findsOneWidget);
     navigation.select(2);
     await tester.pump();
     await tester.binding.handlePopRoute();
@@ -137,10 +162,15 @@ void main() {
 Widget _app() => MaterialApp(home: _wheel());
 
 Widget _wheel() => PodNavigation(
-  display: (_, screen, selection) => Text('${screen.name}: $selection'),
+  display: (context, screen, selection) {
+    final payload = PodNavigationState.payloadOf(context);
+    return Text(
+      '${screen.name}: $selection${payload == null ? '' : ', $payload'}',
+    );
+  },
   deck: (_, navigation) => GestureDetector(
     key: _menuButton,
-    onTap: navigation.menu,
+    onTap: navigation.pop,
     child: const Text('MENU'),
   ),
 );

@@ -10,6 +10,11 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 // These functions are ignored because they are not marked as `pub`: `explain`, `identity_of`, `runtime`
 // These function are ignored because they are on traits that is not defined in current crate (put an empty `#[frb]` on it to unignore): `clone`
 
+/// Capacity and free space of the volume holding `path` (the library folder),
+/// with the default space to leave free: 1 GB, or 10% on small volumes.
+Future<PhoneStorage> syncPhoneStorage({required String path}) =>
+    RustLib.instance.api.crateApiSyncSyncPhoneStorage(path: path);
+
 /// Generates a new identity for this phone (do this once, at first pairing).
 Future<SyncIdentity> syncNewIdentity({required String deviceName}) =>
     RustLib.instance.api.crateApiSyncSyncNewIdentity(deviceName: deviceName);
@@ -31,6 +36,18 @@ Future<PairedComputer> syncPair({
   deviceName: deviceName,
   platform: platform,
   model: model,
+);
+
+/// Reports foreground presence and checks for a requested sync. A missed
+/// check is not a pairing error and does not interrupt the user.
+Future<String?> syncPollDesktop({
+  required PairedComputer computer,
+  required SyncIdentity identity,
+  required bool allowAuto,
+}) => RustLib.instance.api.crateApiSyncSyncPollDesktop(
+  computer: computer,
+  identity: identity,
+  allowAuto: allowAuto,
 );
 
 /// Runs one sync with a paired computer into the library at `db_path`,
@@ -237,6 +254,9 @@ enum SyncStage {
 
   /// Finished; the computer recorded the sync.
   complete,
+
+  /// The pinned computer no longer authorizes this phone.
+  revoked,
 }
 
 /// Sync progress for the sync screen (E9.S4).

@@ -159,6 +159,8 @@ impl<'a> TrackSearch<'a> {
 pub struct TrackFilter<'a> {
     /// Limit membership to this manual playlist, preserving repeated picks.
     pub playlist: Option<&'a PlaylistId>,
+    /// Exact album release key, including artist, year and compilation.
+    pub release: Option<&'a str>,
     /// Genre shown in the column browser.
     pub genre: Option<&'a str>,
     /// Track artist or the compilation group `Various Artists`.
@@ -249,6 +251,13 @@ fn track_scope<'a>(
             args.push(value);
         }
     }
+    if let Some(release) = filter.release {
+        sql.push_str(if args.is_empty() { " WHERE " } else { " AND " });
+        sql.push_str(&format!(
+            "json_array(tracks.album, {ALBUM_DISPLAY_ARTIST}, tracks.year, tracks.compilation) = ?"
+        ));
+        args.push(Cow::Borrowed(release));
+    }
     (sql, args)
 }
 
@@ -262,6 +271,8 @@ pub struct ViewTrack {
     pub duration_ms: u64,
     /// File size, or zero if unknown.
     pub size_bytes: u64,
+    /// Stored entry position when opened from a playlist.
+    pub playlist_position: Option<i64>,
     genre: Option<String>,
     artist: Option<String>,
     compilation: bool,
@@ -398,9 +409,16 @@ impl LibraryQueries<'_> {
         sort: Option<TrackSort>,
         filter: TrackFilter<'_>,
     ) -> Result<Vec<ViewTrack>, QueryError> {
+        let position = if filter.playlist.is_some() {
+            "playlist_items.position"
+        } else {
+            "NULL"
+        };
         self.ordered_tracks(
-            "tracks.id, tracks.rowid, tracks.duration_ms, tracks.size_bytes,
-             tracks.genre, tracks.artist, tracks.compilation, tracks.album",
+            &format!(
+                "tracks.id, tracks.rowid, tracks.duration_ms, tracks.size_bytes,
+                 tracks.genre, tracks.artist, tracks.compilation, tracks.album, {position}"
+            ),
             sort,
             TrackSearch::All,
             filter,
@@ -420,6 +438,7 @@ impl LibraryQueries<'_> {
                     artist: row.get(5)?,
                     compilation: row.get(6)?,
                     album: row.get(7)?,
+                    playlist_position: row.get(8)?,
                 })
             },
         )
@@ -492,6 +511,7 @@ impl LibraryQueries<'_> {
     ) -> Result<BrowserFacets, QueryError> {
         let source = TrackFilter {
             playlist: filter.playlist,
+            release: filter.release,
             ..TrackFilter::default()
         };
         Ok(BrowserFacets {

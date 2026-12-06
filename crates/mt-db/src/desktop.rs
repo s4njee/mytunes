@@ -14,6 +14,13 @@ const DESKTOP_SCHEMA: Schema = Schema {
         (3, include_str!("../migrations/desktop/V3.sql")),
         (4, include_str!("../migrations/desktop/V4.sql")),
         (5, include_str!("../migrations/desktop/V5.sql")),
+        (6, include_str!("../migrations/desktop/V6.sql")),
+        (7, include_str!("../migrations/desktop/V7.sql")),
+        (8, include_str!("../migrations/desktop/V8.sql")),
+        (9, include_str!("../migrations/desktop/V9.sql")),
+        (10, include_str!("../migrations/desktop/V10.sql")),
+        (11, include_str!("../migrations/desktop/V11.sql")),
+        (12, include_str!("../migrations/desktop/V12.sql")),
     ],
 };
 

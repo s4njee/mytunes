@@ -82,7 +82,7 @@ export function PairingSheet(props: PairingSheetProps) {
               <>
                 <p>
                   On your phone, open MyTunes Pod, choose <strong>Pair with Computer</strong>, and
-                  scan this code.
+                  scan this QR code.
                 </p>
                 <Show
                   when={!expired()}
@@ -95,7 +95,7 @@ export function PairingSheet(props: PairingSheetProps) {
                   <img
                     class="pair-code"
                     src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(sheet().qr_svg)}`}
-                    alt={`Pairing code for ${sheet().server_name}`}
+                    alt={`Pairing QR code for ${sheet().server_name}`}
                   />
                   <p class="pair-countdown" aria-live="polite">
                     Code expires in {remaining(sheet().expires_at, now())}
@@ -123,7 +123,7 @@ export function PairingSheet(props: PairingSheetProps) {
           event.preventDefault();
         }}
       >
-        <Show when={!props.pairedName && expired()}>
+        <Show when={!props.pairedName && props.sheet}>
           <button type="button" onClick={() => props.onNewCode()}>
             New Code
           </button>

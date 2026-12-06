@@ -1,5 +1,7 @@
 # 0033: E8.S1 sync protocol v1
 
+> 2026-12-05 update: [ADR-0043](0043-qr-only-pairing.md) supersedes this document’s proposed six-word fallback. Pairing uses only the QR.
+
 - **Status:** Accepted (2026-12-03)
 - **Story:** E8.S1. The spec is in [`docs/sync-protocol.md`](../sync-protocol.md).
 
@@ -17,7 +19,7 @@ Keep §3.3's shape (desktop server, phone pulls, pinned mutual TLS, idempotent e
 4. **Authorization happens at the HTTP layer, by certificate fingerprint**, not at the TLS layer. A TLS-layer pin (as in the E1.S3 spike) only fits one known client. With several phones, plus pairing (where the client certificate is new by definition), the TLS layer accepts any well-formed certificate and the HTTP layer checks it against `devices`.
 5. **The six-word code uses SPAKE2.** Unlike the QR code, the code doesn't carry the server fingerprint, so a PAKE ties both certificate fingerprints to the code. Without it, an attacker on the LAN could substitute a certificate during the 5-minute pairing window.
 6. **Incomplete or unplayable tracks are never planned** (ET1). They're reported in the plan's `skipped` list.
-7. **Replaced files aren't credited to the space budget.** The new copy lands before the old one is deleted, so only real removals free space.
+7. **Replaced files weren’t credited to the original space budget.** The new copy lands before the old one is deleted. As of 2026-12-05, even real removals aren’t credited before commit so the previous library stays playable on interruption.
 
 ## Consequences
 

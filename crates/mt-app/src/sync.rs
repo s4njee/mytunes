@@ -31,4 +31,13 @@ pub struct PairedDevice {
     /// When the last sync finished, ms since the Unix epoch.
     #[specta(type = Option<specta_typescript::Number>)]
     pub last_sync_at: Option<i64>,
+    /// Device volume size at the most recent sync start.
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub capacity_bytes: Option<i64>,
+    /// Device volume free space at the most recent sync start.
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub free_bytes: Option<i64>,
+    /// Size of the local audio library at sync start, if reported.
+    #[specta(type = Option<specta_typescript::Number>)]
+    pub audio_bytes: Option<i64>,
 }

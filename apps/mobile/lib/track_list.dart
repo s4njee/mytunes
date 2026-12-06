@@ -16,6 +16,7 @@ class SongsList extends StatelessWidget {
     required this.selection,
     required this.onSelect,
     required this.onActivate,
+    this.flashIndex,
   });
 
   final LibraryPages<DeviceTrack> songs;
@@ -23,6 +24,7 @@ class SongsList extends StatelessWidget {
   final int selection;
   final ValueChanged<int> onSelect;
   final ValueChanged<int> onActivate;
+  final int? flashIndex;
 
   @override
   Widget build(BuildContext context) => WheelList(
@@ -40,6 +42,7 @@ class SongsList extends StatelessWidget {
           number: index + 1,
           total: count,
           selected: selection == index,
+          flash: flashIndex == index,
           onSelect: () => onSelect(index),
           onActivate: () => onActivate(index),
         );
@@ -59,6 +62,7 @@ class TrackRow extends StatelessWidget {
     required this.onSelect,
     required this.onActivate,
     this.current = false,
+    this.flash = false,
   });
 
   final DeviceTrack track;
@@ -66,6 +70,7 @@ class TrackRow extends StatelessWidget {
   final int total;
   final bool selected;
   final bool current;
+  final bool flash;
   final VoidCallback onSelect;
   final VoidCallback onActivate;
 
@@ -98,6 +103,7 @@ class TrackRow extends StatelessWidget {
       child: DecoratedBox(
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(MtRadius.queueRow),
+          border: flash ? Border.all(color: colors.accent, width: 2) : null,
           color: selected ? colors.selectedRowBg : null,
         ),
         child: Padding(

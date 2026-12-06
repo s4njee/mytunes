@@ -49,6 +49,10 @@
 	</dict>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>MyTunes Pod uses the camera only to scan the pairing code shown by MyTunes on your computer.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>MyTunes Pod connects to MyTunes on your computer over your Wi-Fi network to sync music.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

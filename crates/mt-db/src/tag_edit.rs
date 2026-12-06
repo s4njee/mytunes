@@ -1,12 +1,13 @@
 use std::path::Path;
 use std::time::SystemTime;
 
-use mt_meta::tag_write::{PreparedTagWrite, TagEdits, TagWriteError};
+use mt_meta::tag_write::{PreparedTagWrite, TagEdit, TagEdits, TagWriteError};
 use mt_types::TrackId;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
 use crate::artwork::{INSERT_ARTWORK, assign_album_artwork};
-use crate::import::{UPSERT_TRACK, save_track};
+use crate::import::{PendingCopies, UPSERT_TRACK, copy_media, save_track};
+use crate::track_info::{TrackOptionEdits, apply_options};
 
 /// Failure to update a track's file or library row.
 #[derive(Debug, thiserror::Error)]
@@ -20,6 +21,9 @@ pub enum EditTrackError {
     /// SQLite rejected the edit.
     #[error("Could not update the music library.")]
     Database(#[from] rusqlite::Error),
+    /// Filesystem failure while staging an organized destination.
+    #[error("Could not organize the edited file: {0}")]
+    Organize(#[from] mt_meta::scan::ScanFileError),
 }
 
 /// Apply Get Info field changes to the audio file and its desktop library row.
@@ -38,7 +42,31 @@ pub fn edit_track_tags(
     id: &TrackId,
     edits: &TagEdits,
 ) -> Result<(), EditTrackError> {
+    edit_track_info(db, id, edits, TrackOptionEdits::default())
+}
+
+/// Apply changed tags and library options together. A failed file write leaves
+/// the selected track's library-only options untouched as well.
+pub fn edit_track_info(
+    db: &mut Connection,
+    id: &TrackId,
+    edits: &TagEdits,
+    options: TrackOptionEdits,
+) -> Result<(), EditTrackError> {
+    edit_track_info_in_media(db, id, edits, options, None)
+}
+
+/// Save Get Info and, for a file already inside MyTunes Media, publish an
+/// organized path in the same transaction without changing the file revision.
+pub fn edit_track_info_in_media(
+    db: &mut Connection,
+    id: &TrackId,
+    edits: &TagEdits,
+    options: TrackOptionEdits,
+    media: Option<&Path>,
+) -> Result<(), EditTrackError> {
     let transaction = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let mut new_files = PendingCopies::default();
     let (path, expected_hash) = transaction
         .query_row(
             "SELECT file_path, file_hash FROM tracks WHERE id = ?1",
@@ -48,14 +76,34 @@ pub fn edit_track_tags(
         .optional()?
         .ok_or(EditTrackError::TrackNotFound)?;
     if edits == &TagEdits::default() {
+        apply_options(&transaction, id, options)?;
+        transaction.commit()?;
         return Ok(());
     }
-    let replacement = PreparedTagWrite::prepare(Path::new(&path), edits)?;
+    let mut replacement = PreparedTagWrite::prepare(Path::new(&path), edits)?;
     if expected_hash
         .as_deref()
         .is_some_and(|hash| hash != replacement.original_hash)
     {
         return Err(TagWriteError::Changed.into());
+    }
+    let source = Path::new(&path);
+    let mut moved = None;
+    if let Some(root) = media.and_then(|folder| folder.canonicalize().ok())
+        && let Ok(actual) = source.canonicalize()
+        && actual.starts_with(&root)
+    {
+        let relative = crate::organize::relative_path(source, &replacement.track.metadata);
+        let destination =
+            crate::organize::choose_path(&transaction, &root, &relative, Some(&actual))
+                .map_err(mt_meta::scan::ScanFileError::Io)?;
+        if destination != actual {
+            let staging = replacement.replacement_path().to_owned();
+            if copy_media(&staging, &destination, &mut replacement.track)? {
+                new_files.0.push(destination.clone());
+            }
+            moved = Some(destination);
+        }
     }
     let artwork = replacement.artwork.as_deref();
     if let Some(cover) = artwork
@@ -67,6 +115,21 @@ pub fn edit_track_tags(
         let mut upsert = transaction.prepare(UPSERT_TRACK)?;
         save_track(&mut upsert, &path, &replacement.track, None, artwork, false)?;
     }
+    match edits.front_cover {
+        TagEdit::Set(_) => {
+            transaction.execute(
+                "UPDATE tracks SET artwork_edit_order = (SELECT coalesce(max(artwork_edit_order), 0) + 1 FROM tracks) WHERE id = ?1",
+                [&id.0],
+            )?;
+        }
+        TagEdit::Clear => {
+            transaction.execute(
+                "UPDATE tracks SET artwork_edit_order = 0 WHERE id = ?1",
+                [&id.0],
+            )?;
+        }
+        TagEdit::Keep => {}
+    }
     if let Some(rating) = edits.rating_value() {
         let timestamp = SystemTime::UNIX_EPOCH
             .elapsed()
@@ -77,12 +140,28 @@ pub fn edit_track_tags(
             (rating, timestamp, &id.0),
         )?;
     }
+    if let Some(destination) = &moved {
+        let destination = destination
+            .to_str()
+            .ok_or(mt_meta::scan::ScanFileError::NonUtf8Path)?;
+        transaction.execute(
+            "UPDATE tracks SET file_path = ?1 WHERE id = ?2",
+            (destination, &id.0),
+        )?;
+    }
     assign_album_artwork(&transaction)?;
+    apply_options(&transaction, id, options)?;
 
     let published = replacement.publish()?;
     if let Err(error) = transaction.commit() {
         published.restore()?;
         return Err(error.into());
+    }
+    new_files.0.clear();
+    if moved.is_some()
+        && let Err(error) = std::fs::remove_file(source)
+    {
+        eprintln!("could not remove the superseded managed copy: {error}");
     }
     Ok(())
 }

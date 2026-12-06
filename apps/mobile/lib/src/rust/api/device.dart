@@ -10,11 +10,20 @@ import 'package:flutter_rust_bridge/flutter_rust_bridge_for_generated.dart';
 
 import 'playback.dart';
 
-// These functions are ignored because they are not marked as `pub`: `connection`, `read_track`, `rows`, `validate`
+// These functions are ignored because they are not marked as `pub`: `alphabet_letter`, `connection`, `open_library`, `read_track`, `rows`, `validate`, `write_rating`
 
-/// Open or migrate a device database. Media paths resolve beside this file.
+/// Open or migrate a device database and use its recorded media directory.
 Future<DeviceLibrary> openDeviceDb({required String path}) =>
     RustLib.instance.api.crateApiDeviceOpenDeviceDb(path: path);
+
+/// Open the private device database with audio in the system Music directory.
+Future<DeviceLibrary> openDeviceDbWithMusic({
+  required String path,
+  required String music,
+}) => RustLib.instance.api.crateApiDeviceOpenDeviceDbWithMusic(
+  path: path,
+  music: music,
+);
 
 // Rust type: RustOpaqueMoi<flutter_rust_bridge::for_generated::RustAutoOpaqueInner<DeviceLibrary>>
 abstract class DeviceLibrary implements RustOpaqueInterface {
@@ -24,6 +33,12 @@ abstract class DeviceLibrary implements RustOpaqueInterface {
   /// Return album groups ordered by title, then artist and release.
   Future<List<DeviceAlbum>> albums({required LibraryPage page});
 
+  /// Scan initials in the exact page order, only when requested by a fast wheel scroll.
+  Future<List<AlphabetAnchor>> alphabetAnchors({required AlphabetList list});
+
+  /// Append the selected track or album's ordered tracks to On-The-Go.
+  Future<int> appendOnTheGo({required List<String> trackIds});
+
   /// Return each credited artist once, with their track count.
   Future<List<DeviceArtist>> artists();
 
@@ -32,6 +47,24 @@ abstract class DeviceLibrary implements RustOpaqueInterface {
     required String id,
     required ThumbnailSize size,
   });
+
+  /// List albums within the selected artist, genre or composer, retaining release identity.
+  Future<List<DeviceAlbum>> browseAlbums({required BrowseFilter filter});
+
+  /// List the tagged groups inside the current Music menu, with track counts.
+  Future<List<BrowseGroup>> browseGroups({
+    required BrowseFacet facet,
+    required BrowseFilter filter,
+  });
+
+  /// Read a scoped playback list, in song order or in disc/track order for one album.
+  Future<List<DeviceTrack>> browseSongs({
+    required BrowseFilter filter,
+    AlbumId? album,
+  });
+
+  /// Clear the editable On-The-Go draft without altering an in-flight snapshot.
+  Future<void> clearOnTheGo();
 
   /// Close the database and stop the audio worker off the Dart isolate.
   Future<void> close();
@@ -48,8 +81,15 @@ abstract class DeviceLibrary implements RustOpaqueInterface {
     required int startIndex,
   });
 
+  /// Directory containing the audio tree. On Android this is the app's
+  /// external Music storage, not the private directory holding SQLite.
+  Future<String> mediaRoot();
+
   /// Play the next queue item.
   Future<void> next();
+
+  /// List the phone's editable On-The-Go draft in append order.
+  Future<List<DeviceTrack>> onTheGoTracks();
 
   /// Pause the current track.
   Future<void> pause();
@@ -69,7 +109,10 @@ abstract class DeviceLibrary implements RustOpaqueInterface {
   /// Restart the track after four seconds or go back one queue item.
   Future<void> prev();
 
-  /// Append one event to the durable log for future sync.
+  /// Set 0–5 stars and queue the change for the desktop in the same transaction.
+  Future<void> rateTrack({required String id, required int stars});
+
+  /// Append one event for future sync. A rating also updates the local track atomically.
   Future<void> recordEvent({required LibraryEvent event});
 
   /// Seek within the current track, in milliseconds.
@@ -109,6 +152,9 @@ abstract class DeviceLibrary implements RustOpaqueInterface {
   /// Toggle between playback and pause.
   Future<void> toggle();
 
+  /// Read a track's local 0–5 star rating, including any unsynced edit.
+  Future<int?> trackRating({required String id});
+
   /// Read tracks in the requested order, retaining repeats and skipping removed IDs.
   Future<List<DeviceTrack>> tracksByIds({required List<String> ids});
 }
@@ -140,6 +186,82 @@ class AlbumId {
           artist == other.artist &&
           year == other.year &&
           compilation == other.compilation;
+}
+
+/// The first row of a contiguous run of the same display initial.
+class AlphabetAnchor {
+  final int index;
+  final String letter;
+
+  const AlphabetAnchor({required this.index, required this.letter});
+
+  @override
+  int get hashCode => index.hashCode ^ letter.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AlphabetAnchor &&
+          runtimeType == other.runtimeType &&
+          index == other.index &&
+          letter == other.letter;
+}
+
+/// The paged Music lists that have a title-sorted alphabet index.
+enum AlphabetList { songs, albums }
+
+/// A metadata field that the phone can group its local tracks by.
+enum BrowseFacet { artist, genre, composer }
+
+/// The tags inherited from the preceding Music menus. `None` leaves a tag unfiltered.
+class BrowseFilter {
+  final String? artist;
+  final String? genre;
+  final String? composer;
+
+  /// Exclude songs marked Skip when shuffling from a generated queue.
+  final bool? forShuffle;
+
+  const BrowseFilter({this.artist, this.genre, this.composer, this.forShuffle});
+
+  static Future<BrowseFilter> default_() =>
+      RustLib.instance.api.crateApiDeviceBrowseFilterDefault();
+
+  @override
+  int get hashCode =>
+      artist.hashCode ^
+      genre.hashCode ^
+      composer.hashCode ^
+      forShuffle.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BrowseFilter &&
+          runtimeType == other.runtimeType &&
+          artist == other.artist &&
+          genre == other.genre &&
+          composer == other.composer &&
+          forShuffle == other.forShuffle;
+}
+
+/// One value in a metadata group, and the number of matching tracks.
+class BrowseGroup {
+  final String name;
+  final int trackCount;
+
+  const BrowseGroup({required this.name, required this.trackCount});
+
+  @override
+  int get hashCode => name.hashCode ^ trackCount.hashCode;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is BrowseGroup &&
+          runtimeType == other.runtimeType &&
+          name == other.name &&
+          trackCount == other.trackCount;
 }
 
 /// Album metadata and the identity accepted by `album_tracks`.

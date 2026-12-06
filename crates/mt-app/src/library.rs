@@ -1,14 +1,20 @@
 //! Desktop IPC use cases with bounded paging and immutable view membership.
 
 use std::collections::{HashSet, VecDeque};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use mt_audio::QueueItem;
+use mt_db::playlists;
+pub use mt_db::playlists::{PlaylistNode, SmartPlaylist};
+pub use mt_db::queries::AlbumCard;
 use mt_db::queries::{
     BrowserFacets, LibraryQueries, TrackFilter, TrackRow, TrackSearch, TrackSort, ViewTrack,
 };
 use mt_db::{ArtworkSize, artwork_thumbnail, open_desktop};
+pub use mt_db::{TrackInfo, TrackOptionEdits};
+use mt_meta::tag_write::{TagEdit, TagEdits};
 use mt_types::{PlaylistId, TrackId};
 use rusqlite::Connection;
 use serde::{Deserialize, Serialize};
@@ -47,12 +53,116 @@ pub enum AppError {
     /// A track's file is unavailable or the selection is stale.
     #[error("This track is unavailable.")]
     TrackUnavailable,
+    /// The selected track remains in the library but its original file is gone.
+    #[error("The song could not be used because the original file could not be found.")]
+    MissingTrack { id: TrackId, revision: Option<u32> },
+    /// A locate operation could not link the selected file.
+    #[error("{message}")]
+    LocateTrack { message: String },
     /// Opening, decoding, or controlling the player failed.
     #[error("Could not play music.")]
     Playback,
     /// A desktop service could not handle the request.
     #[error("The desktop service is temporarily unavailable.")]
     Unavailable,
+    /// The playlist edit is not valid for the current source.
+    #[error("{message}")]
+    Playlist {
+        /// Short explanation the user can act on.
+        message: String,
+    },
+    /// Get Info could not prepare a submitted edit.
+    #[error("{message}")]
+    TrackEdit {
+        /// Actionable reason the edit could not be saved.
+        message: String,
+    },
+    /// The requested music edit is not available for this device.
+    #[error("{message}")]
+    DeviceMusic { message: String },
+}
+
+/// A change to the embedded front cover. Only an explicit replacement reads a
+/// local image, and the image bytes stay in Rust.
+#[derive(Clone, Debug, Default, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CoverEdit {
+    #[default]
+    Keep,
+    Remove,
+    Replace {
+        path: String,
+    },
+}
+
+/// Fields changed in Get Info. All omitted fields are preserved on each track.
+#[derive(Clone, Debug, Default, Deserialize, Type)]
+#[serde(default)]
+pub struct TrackInfoPatch {
+    pub tags: TagEdits,
+    pub options: TrackOptionEdits,
+    pub cover: CoverEdit,
+}
+
+/// A song that remained unchanged during a batch save.
+#[derive(Clone, Debug, Serialize, Type)]
+pub struct TrackInfoIssue {
+    pub title: String,
+    pub message: String,
+}
+
+/// Report mixed success without discarding which songs were saved. All edits
+/// to a single song are atomic, and independent songs can still be updated.
+#[derive(Clone, Debug, Serialize, Type)]
+pub struct TrackInfoSave {
+    pub saved: u32,
+    pub failures: Vec<TrackInfoIssue>,
+}
+
+/// A desktop playlist edit. Membership edits refer to the displayed snapshot
+/// positions where two rows can represent the same track.
+#[derive(Clone, Debug, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PlaylistEdit {
+    /// Add a playlist or folder, optionally inside a folder.
+    Create {
+        name: String,
+        folder: bool,
+        parent_id: Option<PlaylistId>,
+    },
+    /// Create or update a smart playlist and evaluate its rules once.
+    SaveSmart {
+        id: Option<PlaylistId>,
+        name: String,
+        parent_id: Option<PlaylistId>,
+        rules: SmartPlaylist,
+    },
+    /// Change a source's name.
+    Rename { id: PlaylistId, name: String },
+    /// Remove a source without removing library tracks.
+    Delete { id: PlaylistId },
+    /// Add tracks to the end of a source.
+    Append {
+        id: PlaylistId,
+        tracks: Vec<TrackId>,
+    },
+    /// Remove selected rows from their playlist only.
+    Remove { view_id: String, indexes: Vec<u32> },
+    /// Move selected rows before another row or to the end.
+    Reorder {
+        view_id: String,
+        indexes: Vec<u32>,
+        before: Option<u32>,
+    },
+}
+
+/// The library generation and any newly created playlist.
+#[derive(Clone, Debug, Serialize, Type)]
+pub struct PlaylistEditOutcome {
+    /// The updated library generation.
+    pub revision: u32,
+    /// The ID returned by Create.
+    pub created: Option<PlaylistId>,
 }
 
 /// The source of a track view.
@@ -67,6 +177,8 @@ pub enum ViewSource {
         /// Stable playlist ID.
         playlist_id: PlaylistId,
     },
+    /// All tracks in one exact album release.
+    Album { key: String },
 }
 
 /// The source, sort, and filters used to build a library snapshot.
@@ -92,11 +204,15 @@ pub struct ViewSpec {
 impl ViewSpec {
     fn filter(&self) -> TrackFilter<'_> {
         let playlist = match &self.source {
-            ViewSource::Library => None,
+            ViewSource::Library | ViewSource::Album { .. } => None,
             ViewSource::Playlist { playlist_id } => Some(playlist_id),
         };
         TrackFilter {
             playlist,
+            release: match &self.source {
+                ViewSource::Album { key } => Some(key),
+                _ => None,
+            },
             genre: self.genre.as_deref(),
             artist: self.artist.as_deref(),
             compilation: self.compilation,
@@ -162,6 +278,7 @@ struct ViewSnapshot {
     handle: OpenedView,
     ordered_tracks: Arc<[ViewTrack]>,
     positions: Vec<usize>,
+    playlist: Option<PlaylistId>,
 }
 
 impl ViewSnapshot {
@@ -177,6 +294,12 @@ impl ViewSnapshot {
             .iter()
             .map(|&position| self.ordered_tracks[position].id.clone())
             .collect()
+    }
+
+    fn playlist_position(&self, index: u32) -> Result<i64, AppError> {
+        self.track(index)?
+            .playlist_position
+            .ok_or(AppError::ViewExpired)
     }
 }
 
@@ -208,6 +331,7 @@ impl LibraryState {
 pub struct DesktopLibrary {
     state: Mutex<LibraryState>,
     browser: Mutex<Connection>,
+    media: Option<PathBuf>,
 }
 
 impl DesktopLibrary {
@@ -217,16 +341,25 @@ impl DesktopLibrary {
     /// Returns a library error if SQLite cannot open or migrate the file.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, AppError> {
         let path = path.as_ref();
+        let mut db = open_desktop(path).map_err(|_| AppError::Library)?;
+        playlists::install_smart_defaults(&mut db).map_err(playlist_error)?;
         Ok(Self {
             state: Mutex::new(LibraryState {
-                db: open_desktop(path).map_err(|_| AppError::Library)?,
+                db,
                 base_order: None,
                 views: VecDeque::new(),
                 revision: 0,
                 next_id: 0,
             }),
             browser: Mutex::new(open_desktop(path).map_err(|_| AppError::Library)?),
+            media: None,
         })
+    }
+
+    /// Set the managed root shared with the import worker.
+    pub fn with_media(mut self, root: PathBuf) -> Self {
+        self.media = Some(root);
+        self
     }
 
     fn state(&self) -> Result<MutexGuard<'_, LibraryState>, AppError> {
@@ -239,12 +372,20 @@ impl DesktopLibrary {
     /// Returns an error if the library cannot create the view.
     pub fn view_open(&self, spec: &ViewSpec) -> Result<OpenedView, AppError> {
         let mut state = self.state()?;
+        if let ViewSource::Playlist { playlist_id } = &spec.source
+            && playlists::refresh_live_source(&mut state.db, playlist_id).map_err(playlist_error)?
+        {
+            state.base_order = None;
+        }
         let base = ViewSpec {
             source: spec.source.clone(),
-            sort: if spec.source == ViewSource::Library {
-                Some(spec.sort.unwrap_or_default())
-            } else {
-                spec.sort
+            sort: match &spec.source {
+                ViewSource::Library => Some(spec.sort.unwrap_or_default()),
+                ViewSource::Album { .. } => Some(spec.sort.unwrap_or(TrackSort {
+                    column: mt_db::queries::TrackColumn::Album,
+                    direction: mt_db::queries::SortDirection::Ascending,
+                })),
+                ViewSource::Playlist { .. } => spec.sort,
             },
             ..ViewSpec::default()
         };
@@ -292,8 +433,127 @@ impl DesktopLibrary {
             handle: opened.clone(),
             ordered_tracks,
             positions,
+            playlist: filter.playlist.cloned(),
         });
         Ok(opened)
+    }
+
+    /// List playlist sources in sibling order.
+    pub fn playlists(&self) -> Result<Vec<PlaylistNode>, AppError> {
+        playlists::list(&self.state()?.db).map_err(playlist_error)
+    }
+
+    /// List album grid tiles without loading the album's track rows.
+    pub fn album_cards(&self) -> Result<Vec<AlbumCard>, AppError> {
+        let db = self.browser.lock().map_err(|_| AppError::Unavailable)?;
+        LibraryQueries::new(&db)
+            .album_cards()
+            .map_err(|_| AppError::Library)
+    }
+
+    /// Resolve all members of one album for a bulk edit.
+    pub fn album_track_ids(&self, key: &str) -> Result<Vec<TrackId>, AppError> {
+        let db = self.browser.lock().map_err(|_| AppError::Unavailable)?;
+        LibraryQueries::new(&db)
+            .track_ids_in(
+                None,
+                TrackSearch::All,
+                TrackFilter {
+                    release: Some(key),
+                    ..Default::default()
+                },
+            )
+            .map_err(|_| AppError::Library)
+    }
+
+    /// Read the persisted editable rules for a smart playlist.
+    pub fn smart_playlist(&self, id: &PlaylistId) -> Result<SmartPlaylist, AppError> {
+        playlists::smart_definition(&self.state()?.db, id).map_err(playlist_error)
+    }
+
+    /// Read IDs for selected positions, including entries outside the rendered page.
+    pub fn view_track_ids(&self, view_id: &str, indexes: &[u32]) -> Result<Vec<TrackId>, AppError> {
+        let state = self.state()?;
+        let snapshot = state.snapshot(view_id)?;
+        indexes
+            .iter()
+            .map(|&index| snapshot.track(index).map(|track| track.id.clone()))
+            .collect()
+    }
+
+    /// Apply a playlist edit while holding the same lock used to build views.
+    pub fn edit_playlist(&self, edit: PlaylistEdit) -> Result<PlaylistEditOutcome, AppError> {
+        let mut state = self.state()?;
+        let mut created = None;
+        match edit {
+            PlaylistEdit::Create {
+                name,
+                folder,
+                parent_id,
+            } => {
+                created = Some(
+                    playlists::create(&mut state.db, &name, folder, parent_id.as_ref())
+                        .map_err(playlist_error)?,
+                );
+            }
+            PlaylistEdit::SaveSmart {
+                id,
+                name,
+                parent_id,
+                rules,
+            } => {
+                let saved = playlists::save_smart(
+                    &mut state.db,
+                    id.as_ref(),
+                    &name,
+                    parent_id.as_ref(),
+                    &rules,
+                )
+                .map_err(playlist_error)?;
+                if id.is_none() {
+                    created = Some(saved);
+                }
+            }
+            PlaylistEdit::Rename { id, name } => {
+                playlists::rename(&state.db, &id, &name).map_err(playlist_error)?;
+            }
+            PlaylistEdit::Delete { id } => {
+                playlists::delete(&mut state.db, &id).map_err(playlist_error)?
+            }
+            PlaylistEdit::Append { id, tracks } => {
+                playlists::append(&mut state.db, &id, &tracks).map_err(playlist_error)?
+            }
+            PlaylistEdit::Remove { view_id, indexes } => {
+                let snapshot = state.snapshot(&view_id)?;
+                let id = snapshot.playlist.clone().ok_or(AppError::ViewExpired)?;
+                let positions = indexes
+                    .into_iter()
+                    .map(|index| snapshot.playlist_position(index))
+                    .collect::<Result<Vec<_>, _>>()?;
+                playlists::remove(&mut state.db, &id, &positions).map_err(playlist_error)?;
+            }
+            PlaylistEdit::Reorder {
+                view_id,
+                indexes,
+                before,
+            } => {
+                let snapshot = state.snapshot(&view_id)?;
+                let id = snapshot.playlist.clone().ok_or(AppError::ViewExpired)?;
+                let positions = indexes
+                    .into_iter()
+                    .map(|index| snapshot.playlist_position(index))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let anchor = before
+                    .map(|index| snapshot.playlist_position(index))
+                    .transpose()?;
+                playlists::move_items(&mut state.db, &id, &positions, anchor)
+                    .map_err(playlist_error)?;
+            }
+        }
+        Ok(PlaylistEditOutcome {
+            revision: state.invalidate()?,
+            created,
+        })
     }
 
     /// Return the progressively filtered browser choices.
@@ -381,9 +641,58 @@ impl DesktopLibrary {
         view_id: &str,
         index: u32,
     ) -> Result<(Vec<QueueItem>, usize), AppError> {
-        let state = self.state()?;
+        let mut state = self.state()?;
+        let snapshot = state.snapshot(view_id)?;
+        let id = snapshot.track(index)?.id.clone();
+        let (path, marked): (String, bool) = state
+            .db
+            .query_row(
+                "SELECT file_path, missing FROM tracks WHERE id = ?1",
+                [&id.0],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(|_| AppError::TrackUnavailable)?;
+        if marked || !Path::new(&path).is_file() {
+            let revision = if marked {
+                None
+            } else {
+                state
+                    .db
+                    .execute("UPDATE tracks SET missing = 1 WHERE id = ?1", [&id.0])
+                    .map_err(|_| AppError::Library)?;
+                Some(state.invalidate()?)
+            };
+            return Err(AppError::MissingTrack { id, revision });
+        }
         let snapshot = state.snapshot(view_id)?;
         resolve_queue(&state.db, &snapshot.track_ids(&snapshot.positions), index)
+    }
+
+    /// Find the relocated song and invalidate its old visible row.
+    pub fn locate_track(&self, id: &TrackId, path: &Path) -> Result<u32, AppError> {
+        let mut state = self.state()?;
+        mt_db::recover::locate_track(&mut state.db, id, path).map_err(|error| {
+            AppError::LocateTrack {
+                message: error.to_string(),
+            }
+        })?;
+        state.invalidate()
+    }
+
+    /// Relink uniquely matching neighbors and invalidate changed rows.
+    pub fn locate_neighbors(&self, id: &TrackId) -> Result<(u32, Option<u32>), AppError> {
+        let mut state = self.state()?;
+        let count = mt_db::recover::locate_neighbors(&mut state.db, id).map_err(|error| {
+            AppError::LocateTrack {
+                message: error.to_string(),
+            }
+        })?;
+        let revision = if count > 0 {
+            Some(state.invalidate()?)
+        } else {
+            None
+        };
+        Ok((count, revision))
     }
 
     /// Rebuild the saved queue using the current file locations.
@@ -411,6 +720,20 @@ impl DesktopLibrary {
     /// Returns a library error if the state cannot be saved.
     pub fn save_playback_session(&self, session: &PlaybackSession) -> Result<(), AppError> {
         settings::save(&self.state()?.db, PLAYBACK_KEY, session)
+    }
+
+    /// Record a local resume position only for songs that opt in.
+    pub fn save_track_position(&self, id: &TrackId, ms: u64) -> Result<(), AppError> {
+        let ms = i64::try_from(ms).map_err(|_| AppError::Library)?;
+        self.state()?
+            .db
+            .execute(
+                "UPDATE tracks SET resume_position_ms = ?2
+           WHERE id = ?1 AND remember_position = 1 AND resume_position_ms <> ?2",
+                (&id.0, ms),
+            )
+            .map_err(|_| AppError::Library)?;
+        Ok(())
     }
 
     /// Update the counters for the track and invalidate displayed changes.
@@ -454,6 +777,85 @@ impl DesktopLibrary {
             .map_err(|_| AppError::Library)?
             .pop()
             .ok_or(AppError::TrackUnavailable)
+    }
+
+    /// Load information for distinct songs selected in a track view. Repeated
+    /// playlist copies do not result in editing the same file more than once.
+    pub fn track_info_selection(
+        &self,
+        view_id: &str,
+        indexes: &[u32],
+    ) -> Result<Vec<TrackInfo>, AppError> {
+        let state = self.state()?;
+        let snapshot = state.snapshot(view_id)?;
+        let mut seen = HashSet::new();
+        let mut info = Vec::new();
+        for &index in indexes {
+            let track = snapshot.track(index)?;
+            if seen.insert(&track.id) {
+                info.push(
+                    mt_db::track_info(&state.db, &track.id)
+                        .map_err(|_| AppError::Library)?
+                        .ok_or(AppError::TrackUnavailable)?,
+                );
+            }
+        }
+        Ok(info)
+    }
+
+    /// Save a reviewed batch edit against stable IDs rather than a window
+    /// position that could shift while the dialog is open.
+    pub fn save_track_info(
+        &self,
+        ids: &[TrackId],
+        mut patch: TrackInfoPatch,
+    ) -> Result<(Option<u32>, TrackInfoSave), AppError> {
+        patch.tags.front_cover = match patch.cover {
+            CoverEdit::Keep => TagEdit::Keep,
+            CoverEdit::Remove => TagEdit::Clear,
+            CoverEdit::Replace { path } => TagEdit::Set(read_cover(&path)?),
+        };
+        let mut report = TrackInfoSave {
+            saved: 0,
+            failures: Vec::new(),
+        };
+        if patch.tags == TagEdits::default() && patch.options == TrackOptionEdits::default() {
+            return Ok((None, report));
+        }
+        let mut state = self.state()?;
+        let preferences: crate::import::ImportSettings =
+            settings::load(&state.db, crate::import::KEY)?;
+        let media = self.media.as_deref().filter(|_| preferences.organize_media);
+        let mut seen = HashSet::new();
+        for id in ids {
+            if !seen.insert(id) {
+                continue;
+            }
+            let title = mt_db::track_info(&state.db, id)
+                .ok()
+                .flatten()
+                .and_then(|row| row.tags.title)
+                .unwrap_or_else(|| "Unavailable song".into());
+            match mt_db::edit_track_info_in_media(
+                &mut state.db,
+                id,
+                &patch.tags,
+                patch.options,
+                media,
+            ) {
+                Ok(()) => report.saved = report.saved.saturating_add(1),
+                Err(error) => report.failures.push(TrackInfoIssue {
+                    title,
+                    message: error.to_string(),
+                }),
+            }
+        }
+        let revision = if report.saved > 0 {
+            Some(state.invalidate()?)
+        } else {
+            None
+        };
+        Ok((revision, report))
     }
 
     /// Resolve a track's local path for the native file manager.
@@ -503,6 +905,11 @@ impl DesktopLibrary {
         let (revision, paths) = {
             let mut state = self.state()?;
             let snapshot = state.snapshot(view_id)?;
+            if snapshot.playlist.is_some() {
+                return Err(AppError::Playlist {
+                    message: "Remove the entry from this playlist instead.".into(),
+                });
+            }
             let ids = indexes
                 .iter()
                 .map(|&index| snapshot.track(index).map(|track| &track.id))
@@ -573,6 +980,43 @@ impl DesktopLibrary {
         crate::settings::save(&self.state()?.db, crate::sync::KEY, value)
     }
 
+    /// The explicitly configured Wi-Fi sync port, or automatic if absent.
+    ///
+    /// # Errors
+    /// Returns an error when the library cannot read the setting.
+    pub fn sync_fixed_port(&self) -> Result<Option<u16>, AppError> {
+        crate::settings::load(&self.state()?.db, "desktop.sync.fixed_port")
+    }
+
+    /// Stores the port separately from the enable preference. Choosing a
+    /// port before pairing does not change the default first-pairing behavior.
+    ///
+    /// # Errors
+    /// Returns an error for port zero or when the library cannot save.
+    pub fn save_sync_fixed_port(&self, port: Option<u16>) -> Result<(), AppError> {
+        if port == Some(0) {
+            return Err(AppError::Unavailable);
+        }
+        crate::settings::save(&self.state()?.db, "desktop.sync.fixed_port", &port)
+    }
+
+    /// The last automatic port, reused when free so saved QR endpoints
+    /// continue to work after a desktop restart on the same network.
+    ///
+    /// # Errors
+    /// Returns an error when the library cannot read the setting.
+    pub fn sync_last_auto_port(&self) -> Result<Option<u16>, AppError> {
+        crate::settings::load(&self.state()?.db, "desktop.sync.last_auto_port")
+    }
+
+    /// Remembers the bound port after an automatic start.
+    ///
+    /// # Errors
+    /// Returns an error when the library cannot save the setting.
+    pub fn remember_sync_auto_port(&self, port: u16) -> Result<(), AppError> {
+        crate::settings::save(&self.state()?.db, "desktop.sync.last_auto_port", &port)
+    }
+
     /// Phones paired with this library, most recently paired first.
     ///
     /// # Errors
@@ -582,7 +1026,7 @@ impl DesktopLibrary {
         let mut statement = state
             .db
             .prepare(
-                "SELECT id, name, model, platform, paired_at, last_sync_at FROM devices
+                "SELECT id, name, model, platform, paired_at, last_sync_at, capacity_bytes, free_bytes, audio_bytes FROM devices
                  ORDER BY paired_at DESC, name",
             )
             .map_err(|_| AppError::Library)?;
@@ -595,6 +1039,9 @@ impl DesktopLibrary {
                     platform: row.get(3)?,
                     paired_at: row.get(4)?,
                     last_sync_at: row.get(5)?,
+                    capacity_bytes: row.get(6)?,
+                    free_bytes: row.get(7)?,
+                    audio_bytes: row.get(8)?,
                 })
             })
             .map_err(|_| AppError::Library)?;
@@ -625,6 +1072,39 @@ impl DesktopLibrary {
     }
 }
 
+fn playlist_error(error: playlists::PlaylistError) -> AppError {
+    AppError::Playlist {
+        message: error.to_string(),
+    }
+}
+
+fn read_cover(path: &str) -> Result<Vec<u8>, AppError> {
+    const MAX_COVER_BYTES: u64 = 32 * 1024 * 1024;
+    let unavailable = || AppError::TrackEdit {
+        message: "Could not open the selected artwork file.".into(),
+    };
+    if !std::fs::metadata(path)
+        .map_err(|_| unavailable())?
+        .is_file()
+    {
+        return Err(unavailable());
+    }
+    let file = std::fs::File::open(path).map_err(|_| unavailable())?;
+    if !file.metadata().map_err(|_| unavailable())?.is_file() {
+        return Err(unavailable());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_COVER_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| unavailable())?;
+    if bytes.len() as u64 > MAX_COVER_BYTES {
+        return Err(AppError::TrackEdit {
+            message: "Choose an artwork image smaller than 32 MB.".into(),
+        });
+    }
+    Ok(bytes)
+}
+
 fn resolve_queue(
     db: &Connection,
     ids: &[TrackId],
@@ -646,6 +1126,8 @@ fn resolve_queue(
             id: track.id,
             path: track.path,
             album: track.album_key,
+            skip_when_shuffling: track.skip_when_shuffling,
+            resume_position_ms: track.resume_position_ms,
         })
         .collect();
     Ok((queue, start))
@@ -674,6 +1156,45 @@ mod tests {
             )
             .expect("seed test library");
         (dir, library)
+    }
+
+    #[test]
+    fn first_successful_pairing_defaults_sync_on_but_respects_an_explicit_off() {
+        let (_dir, library) = library_with_tracks();
+        assert!(!library.sync_settings().expect("default preference").enabled);
+        library
+            .save_sync_fixed_port(Some(47123))
+            .expect("choose a port");
+        assert!(
+            !library
+                .sync_settings()
+                .expect("port does not enable sync")
+                .enabled
+        );
+        let add_device = |id: &str, fingerprint: Vec<u8>| {
+            library.state().expect("lock test library").db.execute(
+                "INSERT INTO devices (id, name, platform, cert_fingerprint, paired_at, sync_mode)
+                 VALUES (?1, 'Phone', 'ios', ?2, 10, 'all')",
+                rusqlite::params![id, fingerprint],
+            ).expect("successful pairing");
+        };
+        add_device("first", vec![1]);
+        assert!(
+            library
+                .sync_settings()
+                .expect("first pair enables sync")
+                .enabled
+        );
+        library
+            .save_sync_settings(&crate::sync::SyncSettings { enabled: false })
+            .expect("explicit off");
+        add_device("second", vec![2]);
+        assert!(
+            !library
+                .sync_settings()
+                .expect("explicit off survives pairing")
+                .enabled
+        );
     }
 
     #[test]
@@ -862,9 +1383,8 @@ mod tests {
             ["a", "b"]
         );
         assert_eq!(queue[start].path, file);
-        assert_eq!(
-            library.playback_queue(&view.view_id, 1),
-            Err(AppError::TrackUnavailable)
+        assert!(
+            matches!(library.playback_queue(&view.view_id, 1), Err(AppError::MissingTrack { id, revision: None }) if id.0 == "c")
         );
 
         assert_eq!(
@@ -942,6 +1462,206 @@ mod tests {
                     .expect("fetch filter")
             ),
             ["c"]
+        );
+    }
+
+    #[test]
+    fn manual_playlists_preserve_repeats_and_folder_deletion_keeps_children() {
+        let (_dir, library) = library_with_tracks();
+        let create = |name: &str, folder, parent_id| {
+            library
+                .edit_playlist(PlaylistEdit::Create {
+                    name: name.into(),
+                    folder,
+                    parent_id,
+                })
+                .expect("create playlist or folder")
+                .created
+                .expect("created ID")
+        };
+        let folder = create("Mixes", true, None);
+        let child = create("Live", true, Some(folder.clone()));
+        let id = create("Tonight", false, Some(child.clone()));
+        library
+            .edit_playlist(PlaylistEdit::Rename {
+                id: id.clone(),
+                name: "Set list".into(),
+            })
+            .expect("rename");
+        let spec = ViewSpec {
+            source: ViewSource::Playlist {
+                playlist_id: id.clone(),
+            },
+            ..Default::default()
+        };
+        library
+            .edit_playlist(PlaylistEdit::Append {
+                id: id.clone(),
+                tracks: ["b", "c", "b", "a"]
+                    .into_iter()
+                    .map(|name| TrackId(name.into()))
+                    .collect(),
+            })
+            .expect("append tracks");
+        let open = || library.view_open(&spec).expect("playlist").view_id;
+        let ids = |view: &str| track_ids(library.view_rows(view, 0, 20).expect("playlist rows"));
+        let first = open();
+        assert_eq!(ids(&first), ["b", "c", "b", "a"]);
+        assert!(library.remove_tracks(&first, &[0], true).is_err());
+        library
+            .edit_playlist(PlaylistEdit::Reorder {
+                view_id: first.clone(),
+                indexes: vec![2, 3],
+                before: Some(1),
+            })
+            .expect("move just the indicated copies");
+        assert_eq!(library.view_rows(&first, 0, 1), Err(AppError::ViewExpired));
+        assert_eq!(ids(&open()), ["b", "b", "a", "c"]);
+
+        let filtered = library
+            .view_open(&ViewSpec {
+                query: Some("blue".into()),
+                ..spec.clone()
+            })
+            .expect("search within playlist");
+        assert_eq!(ids(&filtered.view_id), ["b", "b", "c"]);
+        library
+            .edit_playlist(PlaylistEdit::Remove {
+                view_id: filtered.view_id,
+                indexes: vec![1],
+            })
+            .expect("remove one repeat");
+        assert_eq!(ids(&open()), ["b", "a", "c"]);
+        assert_eq!(
+            library
+                .view_open(&ViewSpec::default())
+                .expect("whole library")
+                .count,
+            3
+        );
+        library
+            .edit_playlist(PlaylistEdit::Delete { id: child })
+            .expect("remove only the folder");
+        let node = library
+            .playlists()
+            .expect("list sources")
+            .into_iter()
+            .find(|node| node.id == id)
+            .expect("playlist still exists");
+        assert_eq!(node.name, "Set list");
+        assert_eq!(node.parent_id, Some(folder));
+    }
+
+    #[test]
+    fn smart_playlists_are_seeded_once_and_live_mode_refreshes_membership() {
+        let (dir, library) = library_with_tracks();
+        let defaults = library.playlists().expect("smart defaults");
+        let top = defaults
+            .iter()
+            .find(|item| item.name == "Top Rated")
+            .expect("top rated");
+        assert_eq!(
+            defaults
+                .iter()
+                .filter(|item| matches!(
+                    item.name.as_str(),
+                    "Recently Added" | "Most Played" | "Recently Played" | "Top Rated"
+                ))
+                .count(),
+            4
+        );
+        let rules = || {
+            serde_json::from_value::<SmartPlaylist>(serde_json::json!({
+            "rule": { "kind": "compare", "column": "rating", "test": { "op": "greater_than", "value": 2 } },
+            "order": "highest_rated", "limit": null, "live": false,
+        })).expect("test rules")
+        };
+        let id = library
+            .edit_playlist(PlaylistEdit::SaveSmart {
+                id: None,
+                name: "Keepers".into(),
+                parent_id: None,
+                rules: rules(),
+            })
+            .expect("create frozen playlist")
+            .created
+            .expect("new ID");
+        library
+            .state()
+            .expect("library state")
+            .db
+            .execute("UPDATE tracks SET rating = 80 WHERE id = 'a'", [])
+            .expect("rate a song");
+        let spec = ViewSpec {
+            source: ViewSource::Playlist {
+                playlist_id: id.clone(),
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            library
+                .view_open(&spec)
+                .expect("open static playlist")
+                .count,
+            0
+        );
+
+        let mut live = rules();
+        live.live = true;
+        library
+            .edit_playlist(PlaylistEdit::SaveSmart {
+                id: Some(id.clone()),
+                name: "Keepers".into(),
+                parent_id: None,
+                rules: live,
+            })
+            .expect("enable live updates");
+        assert!(library.smart_playlist(&id).expect("saved rules").live);
+        let original = library.view_open(&spec).expect("open live playlist");
+        assert_eq!(
+            track_ids(
+                library
+                    .view_rows(&original.view_id, 0, 3)
+                    .expect("first live rows")
+            ),
+            ["a"]
+        );
+        library
+            .state()
+            .expect("library state")
+            .db
+            .execute("UPDATE tracks SET rating = 100 WHERE id = 'b'", [])
+            .expect("rate another song");
+        let refreshed = library.view_open(&spec).expect("open refreshed playlist");
+        assert_eq!(
+            track_ids(
+                library
+                    .view_rows(&refreshed.view_id, 0, 3)
+                    .expect("updated live rows")
+            ),
+            ["b", "a"]
+        );
+        assert_eq!(
+            track_ids(
+                library
+                    .view_rows(&original.view_id, 0, 3)
+                    .expect("original view stays ordered")
+            ),
+            ["a"]
+        );
+
+        library
+            .edit_playlist(PlaylistEdit::Delete { id: top.id.clone() })
+            .expect("remove built-in");
+        drop(library);
+        let reopened =
+            DesktopLibrary::open(dir.path().join("library.sqlite")).expect("reopen library");
+        assert!(
+            !reopened
+                .playlists()
+                .expect("sources after reopen")
+                .iter()
+                .any(|item| item.name == "Top Rated")
         );
     }
 

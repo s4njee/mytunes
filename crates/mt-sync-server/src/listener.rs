@@ -2,6 +2,7 @@
 //! client certificate fingerprint attached to every request as [`Peer`].
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Router;
 use hyper_util::rt::{TokioExecutor, TokioIo};
@@ -9,6 +10,7 @@ use hyper_util::server::conn::auto;
 use hyper_util::service::TowerToHyperService;
 use tokio::net::TcpListener;
 use tokio::sync::watch;
+use tokio::task::JoinSet;
 use tokio_rustls::TlsAcceptor;
 
 use crate::identity::fingerprint;
@@ -22,20 +24,25 @@ pub(crate) async fn serve(
     mut shutdown: watch::Receiver<bool>,
 ) {
     let acceptor = TlsAcceptor::from(tls);
+    let mut connections = JoinSet::new();
     loop {
         let accepted = tokio::select! {
-            accepted = listener.accept() => accepted,
+            biased;
             _ = shutdown.changed() => break,
+            _ = connections.join_next(), if !connections.is_empty() => continue,
+            accepted = listener.accept() => accepted,
         };
         let Ok((tcp, addr)) = accepted else { continue };
         let _ = tcp.set_nodelay(true);
         let acceptor = acceptor.clone();
         let router = router.clone();
         let mut connection_shutdown = shutdown.clone();
-        tokio::spawn(async move {
-            let handshake =
-                tokio::time::timeout(std::time::Duration::from_secs(10), acceptor.accept(tcp))
-                    .await;
+        connections.spawn(async move {
+            let handshake = tokio::select! {
+                biased;
+                _ = connection_shutdown.changed() => return,
+                accepted = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(tcp)) => accepted,
+            };
             let Ok(Ok(stream)) = handshake else { return };
             let peer = Peer {
                 fingerprint: stream
@@ -63,5 +70,15 @@ pub(crate) async fn serve(
                 }
             }
         });
+    }
+    // An idle device or a stalled download must not hold the old listener's
+    // connections open forever. A canceled transfer can use Range on retry.
+    if tokio::time::timeout(Duration::from_secs(2), async {
+        while connections.join_next().await.is_some() {}
+    })
+    .await
+    .is_err()
+    {
+        connections.shutdown().await;
     }
 }

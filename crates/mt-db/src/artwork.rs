@@ -42,12 +42,13 @@ pub(crate) fn source_priority(source: ArtworkSource) -> i64 {
 pub(crate) fn assign_album_artwork(db: &Connection) -> rusqlite::Result<()> {
     // Use the same group as the library browser. Untagged tracks choose their
     // own cover. A missing track can supply the cover if no present track has one.
+    // Prefer the latest user edit over an automatically imported cover.
     let sql = format!(
         "WITH selected AS MATERIALIZED (
             SELECT rowid AS track_rowid, first_value(artwork_source_id) OVER (
                 PARTITION BY album, {ALBUM_DISPLAY_ARTIST}, year, compilation,
                     CASE WHEN coalesce(trim(album), '') = '' THEN rowid END
-                ORDER BY artwork_source_id IS NULL, missing, artwork_source_kind, file_path
+                ORDER BY artwork_source_id IS NULL, missing, artwork_edit_order DESC, artwork_source_kind, file_path
             ) AS cover
             FROM tracks
         )

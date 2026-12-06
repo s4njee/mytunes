@@ -2,6 +2,7 @@ import { createEffect, createMemo, createSignal, For, onCleanup, Show } from "so
 import type { ColumnPreference_Serialize, TrackColumn, TrackSort } from "../bindings";
 import { formatTrackTime, ResizeHandle } from "./controls";
 import { Icon } from "./Icon";
+import { playlistTrackMime, readPlaylistDrag } from "./playlistDrag";
 import { TrackMenu, type TrackMenuOption } from "./TrackMenu";
 import { MAX_RENDERED_TRACKS, virtualWindow } from "./virtualWindow";
 
@@ -22,6 +23,7 @@ export interface Track {
   rating: number;
   plays: number;
   checked: boolean;
+  missing?: boolean;
 }
 
 export interface TrackTableProps {
@@ -35,8 +37,12 @@ export interface TrackTableProps {
   onPlayIndex?: (index: number) => void;
   onToggleTrackPlayback?: (index: number) => void;
   onRevealTrack?: (track: Track) => void;
+  onGetInfo?: (viewId: string, indexes: number[]) => void;
   onTrackChecked?: (track: Track, checked: boolean) => void;
   onRemoveTracks?: (viewId: string, indexes: number[], trash: boolean) => void;
+  playlistView?: boolean;
+  dragTrackIds?: (indexes: number[]) => string[] | undefined;
+  onReorderPlaylist?: (viewId: string, indexes: number[], before?: number) => void;
   track?: Track;
   selectedId: string;
   sort?: TrackSort;
@@ -135,6 +141,16 @@ function TrackCell(props: {
                 <Icon name="speaker" />
               </Show>
             </span>
+            <Show when={row()?.missing}>
+              <span
+                class="missing-track-mark"
+                role="img"
+                aria-label="Original file missing"
+                title="Original file missing"
+              >
+                !
+              </span>
+            </Show>
             <span>{row()?.name ?? "…"}</span>
           </button>
         </td>
@@ -202,6 +218,7 @@ export function VirtualTable(props: TrackTableProps) {
     y: number;
     kind: "columns" | "track";
     track?: Track;
+    indexes?: number[];
     source: HTMLElement;
   }>();
   const [removal, setRemoval] = createSignal<{ viewId: string; indexes: number[] }>();
@@ -303,8 +320,11 @@ export function VirtualTable(props: TrackTableProps) {
     }
     const index = rowAt(target) ?? (target === table ? cursor() : -1);
     const row = track(index);
-    if (row && props.onRevealTrack && table) {
-      setMenu({ kind: "track", x, y, track: row, source: table });
+    if (row && (props.onRevealTrack || props.onGetInfo) && table) {
+      const inSelection = selected().has(index);
+      const indexes = inSelection ? Array.from(selected()).sort((a, b) => a - b) : [index];
+      if (!inSelection && (props.playlistView || props.onGetInfo)) select(index, false, false);
+      setMenu({ kind: "track", x, y, track: row, indexes, source: table });
       return true;
     }
     return false;
@@ -324,12 +344,26 @@ export function VirtualTable(props: TrackTableProps) {
     const row = value.track;
     if (!row) return [];
     return [
+      ...(props.onGetInfo && props.trackViewId && value.indexes
+        ? [
+            {
+              label: "Get Info…",
+              action: () => {
+                const id = props.trackViewId;
+                if (id && value.indexes) props.onGetInfo?.(id, value.indexes);
+              },
+            },
+          ]
+        : []),
       { label: "Show in File Manager", action: () => props.onRevealTrack?.(row) },
       {
         label: "Include in sync",
         checked: row.checked,
         action: () => props.onTrackChecked?.(row, !row.checked),
       },
+      ...(props.playlistView && props.onRemoveTracks
+        ? [{ label: "Remove from Playlist…", action: openRemoval }]
+        : []),
     ];
   }
 
@@ -339,7 +373,8 @@ export function VirtualTable(props: TrackTableProps) {
     setTrash(false);
     setRemoval({ viewId, indexes: Array.from(selected()) });
     confirm.returnValue = "";
-    confirm.showModal();
+    if (typeof confirm.showModal === "function") confirm.showModal();
+    else confirm.setAttribute("open", "");
   }
 
   function keyboard(event: KeyboardEvent) {
@@ -542,6 +577,50 @@ export function VirtualTable(props: TrackTableProps) {
                   data-track-index={index()}
                   aria-rowindex={index() + 2}
                   aria-selected={interactive() ? (isSelected() ? "true" : "false") : undefined}
+                  draggable={props.dragTrackIds && row() ? "true" : "false"}
+                  onDragStart={(event) => {
+                    const viewId = props.trackViewId;
+                    const indexes = selected().has(index())
+                      ? Array.from(selected()).sort((a, b) => a - b)
+                      : [index()];
+                    const tracks = props.dragTrackIds?.(indexes);
+                    if (!viewId || !tracks || !event.dataTransfer) {
+                      event.preventDefault();
+                      return;
+                    }
+                    event.dataTransfer.setData(
+                      playlistTrackMime,
+                      JSON.stringify({ viewId, indexes, tracks }),
+                    );
+                    event.dataTransfer.effectAllowed = "copyMove";
+                  }}
+                  onDragOver={(event) => {
+                    if (
+                      props.onReorderPlaylist &&
+                      event.dataTransfer?.types.includes(playlistTrackMime)
+                    ) {
+                      event.preventDefault();
+                      event.dataTransfer.dropEffect = "move";
+                    }
+                  }}
+                  onDrop={(event) => {
+                    const payload = readPlaylistDrag(event.dataTransfer);
+                    if (
+                      !props.onReorderPlaylist ||
+                      !payload ||
+                      payload.viewId !== props.trackViewId
+                    )
+                      return;
+                    event.preventDefault();
+                    const bounds = event.currentTarget.getBoundingClientRect();
+                    const before =
+                      index() + Number(event.clientY >= bounds.top + bounds.height / 2);
+                    props.onReorderPlaylist(
+                      payload.viewId,
+                      payload.indexes,
+                      before < count() ? before : undefined,
+                    );
+                  }}
                   class={{
                     selected: isSelected(),
                     "alternate-row": index() % 2 === 1,
@@ -607,20 +686,26 @@ export function VirtualTable(props: TrackTableProps) {
             table?.focus({ preventScroll: true });
           }}
         >
-          <h2 id="remove-tracks-heading">Remove from Library?</h2>
+          <h2 id="remove-tracks-heading">
+            {props.playlistView ? "Remove from Playlist?" : "Remove from Library?"}
+          </h2>
           <p>
-            {removal()?.indexes.length === 1
-              ? "Remove the selected song from your library."
-              : `Remove ${removal()?.indexes.length.toLocaleString() ?? ""} selected songs from your library.`}
+            {props.playlistView
+              ? "Remove the selected entries from this playlist. The songs stay in your library."
+              : removal()?.indexes.length === 1
+                ? "Remove the selected song from your library."
+                : `Remove ${removal()?.indexes.length.toLocaleString() ?? ""} selected songs from your library.`}
           </p>
-          <label>
-            <input
-              type="checkbox"
-              checked={trash()}
-              onChange={(event) => setTrash(event.currentTarget.checked)}
-            />
-            Also move files to Trash
-          </label>
+          <Show when={!props.playlistView}>
+            <label>
+              <input
+                type="checkbox"
+                checked={trash()}
+                onChange={(event) => setTrash(event.currentTarget.checked)}
+              />
+              Also move files to Trash
+            </label>
+          </Show>
           <form method="dialog">
             <button type="submit" value="cancel" autofocus>
               Cancel

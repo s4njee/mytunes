@@ -6,6 +6,7 @@ use rusqlite::functions::FunctionFlags;
 use crate::DbError;
 
 pub(crate) fn register(db: &Connection) -> Result<(), DbError> {
+    mt_smart::register_sql_functions(db)?;
     let mut options = CollatorOptions::default();
     options.strength = Some(Strength::Secondary);
     let collator = Collator::try_new(Default::default(), options)

@@ -24,6 +24,11 @@ class ClickWheel extends StatefulWidget {
     this.onNext,
     this.onPlayPause,
     this.onCentre,
+    this.onCentreHold,
+    this.haptics = true,
+    this.onClickSound,
+    this.centreLabel,
+    this.hint,
   });
 
   final PodScreen screen;
@@ -38,6 +43,16 @@ class ClickWheel extends StatefulWidget {
   final VoidCallback? onNext;
   final VoidCallback? onPlayPause;
   final VoidCallback? onCentre;
+  final VoidCallback? onCentreHold;
+  final bool haptics;
+  final VoidCallback? onClickSound;
+
+  /// Replaces the screen's centre label (for flows outside the library, such
+  /// as pairing and syncing).
+  final String? centreLabel;
+
+  /// Replaces the screen's hint line under the wheel.
+  final String? hint;
 
   @override
   State<ClickWheel> createState() => _ClickWheelState();
@@ -53,6 +68,7 @@ class _ClickWheelState extends State<ClickWheel> {
   _Button? _pressed;
   Offset _down = Offset.zero;
   bool _tapCancelled = false;
+  Timer? _centreHold;
   WheelDetents? _drag;
   double _rotation = 0;
 
@@ -65,6 +81,14 @@ class _ClickWheelState extends State<ClickWheel> {
     _down = position;
     _pressed = button;
     _tapCancelled = false;
+    final hold = widget.onCentreHold;
+    if (button == _Button.centre && hold != null) {
+      _centreHold = Timer(const Duration(milliseconds: 600), () {
+        if (_pointer != event.pointer || _tapCancelled) return;
+        _tapCancelled = true;
+        hold();
+      });
+    }
     if (button == null) {
       setState(() => _drag = WheelDetents(wheelAngle(position)));
     }
@@ -84,7 +108,8 @@ class _ClickWheelState extends State<ClickWheel> {
     if (motion.delta != 0) setState(() => _rotation += motion.delta);
     final direction = motion.steps.sign;
     for (var step = 0; step < motion.steps.abs(); step++) {
-      unawaited(HapticFeedback.selectionClick());
+      if (widget.haptics) unawaited(HapticFeedback.selectionClick());
+      widget.onClickSound?.call();
       widget.onStep?.call(direction);
     }
   }
@@ -95,6 +120,7 @@ class _ClickWheelState extends State<ClickWheel> {
             shortestWheelDelta(wheelAngle(_down), wheelAngle(position)).abs() >
                 _buttonDragDegrees)) {
       _tapCancelled = true;
+      _centreHold?.cancel();
     }
   }
 
@@ -110,6 +136,7 @@ class _ClickWheelState extends State<ClickWheel> {
   }
 
   void _finishPointer() {
+    _centreHold?.cancel();
     _pointer = null;
     _pressed = null;
     if (_drag != null) {
@@ -121,6 +148,9 @@ class _ClickWheelState extends State<ClickWheel> {
   @override
   void didUpdateWidget(ClickWheel oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.screen != widget.screen || widget.onCentreHold == null) {
+      _centreHold?.cancel();
+    }
     if (oldWidget.screen != widget.screen) {
       _pointer = null;
       _pressed = null;
@@ -131,6 +161,12 @@ class _ClickWheelState extends State<ClickWheel> {
         });
       }
     }
+  }
+
+  @override
+  void dispose() {
+    _centreHold?.cancel();
+    super.dispose();
   }
 
   VoidCallback? _action(_Button button) => switch (button) {
@@ -144,34 +180,46 @@ class _ClickWheelState extends State<ClickWheel> {
   void _press(_Button button) {
     final action = _action(button);
     if (action == null) return;
-    unawaited(HapticFeedback.lightImpact());
+    if (widget.haptics) unawaited(HapticFeedback.lightImpact());
     action();
   }
 
-  String get _centreLabel => switch (widget.screen) {
-    PodScreen.menu => 'SELECT',
+  String get _centreLabel => widget.centreLabel ?? _screenCentreLabel;
+
+  String get _screenCentreLabel => switch (widget.screen) {
+    PodScreen.menu ||
+    PodScreen.music ||
+    PodScreen.clearOnTheGo ||
+    PodScreen.settings ||
+    PodScreen.settingChoice ||
+    PodScreen.about ||
+    PodScreen.unpairConfirm => 'SELECT',
     PodScreen.nowPlaying => widget.playing ? 'PAUSE' : 'PLAY',
     PodScreen.equalizer =>
       widget.eqBand == null ? 'TOGGLE' : 'BAND ${widget.eqBand}',
     _ => 'PLAY',
   };
 
-  String get _hint => switch (widget.screen) {
+  String get _hint => widget.hint ?? _screenHint;
+
+  String get _screenHint => switch (widget.screen) {
     PodScreen.nowPlaying => 'DRAG RING TO SCRUB',
     PodScreen.equalizer when widget.eqBand != null => 'DRAG RING TO SET GAIN',
     _ => 'DRAG RING TO BROWSE',
   };
 
   Widget _button(_Button button, String label, Widget child) {
-    final enabled = _action(button) != null;
+    final canTap = _action(button) != null;
+    final onLongPress = button == _Button.centre ? widget.onCentreHold : null;
     return Positioned.fromRect(
       rect: button.bounds,
       child: Semantics(
         button: true,
-        enabled: enabled,
+        enabled: canTap || onLongPress != null,
         excludeSemantics: true,
         label: label,
-        onTap: enabled ? () => _press(button) : null,
+        onTap: canTap ? () => _press(button) : null,
+        onLongPress: onLongPress,
         child: child,
       ),
     );
@@ -241,7 +289,7 @@ class _ClickWheelState extends State<ClickWheel> {
                   ),
                   _button(
                     _Button.centre,
-                    widget.screen == PodScreen.menu ? 'Select' : _centreLabel,
+                    _centreLabel == 'SELECT' ? 'Select' : _centreLabel,
                     DecoratedBox(
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,

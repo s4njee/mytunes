@@ -107,6 +107,8 @@ fn play(folder: &Path, eq: [i8; 5]) -> Result<(), Box<dyn Error>> {
                 id: track.id,
                 path: track.path,
                 album: track.album_key,
+                skip_when_shuffling: track.skip_when_shuffling,
+                resume_position_ms: track.resume_position_ms,
             }
         })
         .collect();

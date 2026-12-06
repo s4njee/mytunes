@@ -23,11 +23,13 @@ rusqlite.workspace = true
 rustls = { version = "=0.23.48", default-features = false, features = ["ring", "std"] }
 serde.workspace = true
 serde_json.workspace = true
+specta.workspace = true
+specta-typescript.workspace = true
 sha2 = "=0.10.9"
 thiserror.workspace = true
 tokio = { version = "1.54.1", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring"] }
-tokio-util = { version = "=0.7.20", features = ["io"] }
+tokio-util = { version = "=0.7.20", features = ["io", "rt"] }
 tower = "=0.5.3"
 uuid = { version = "=1.29.3", features = ["serde", "v4"] }
 zstd = "=0.14.5"

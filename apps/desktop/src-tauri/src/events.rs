@@ -43,6 +43,21 @@ pub struct LibraryChanged {
 #[derive(Clone, Debug, Deserialize, Serialize, Type, Event)]
 pub struct ToggleColumnBrowser;
 
+/// The native View menu requested Songs or Albums.
+#[derive(Clone, Debug, Deserialize, Serialize, Type, Event)]
+pub struct SwitchAlbumView {
+    pub albums: bool,
+}
+
+/// A single artwork-sized image was dropped on the main library window.
+#[derive(Clone, Debug, Deserialize, Serialize, Type, Event)]
+pub struct ArtworkDropped {
+    pub path: String,
+    /// Webview coordinates after scaling the native pointer position.
+    pub x: f64,
+    pub y: f64,
+}
+
 /// Notifies the UI when a paired device becomes reachable.
 #[derive(Clone, Debug, Deserialize, Serialize, Type, Event)]
 pub struct DeviceOnline {
@@ -50,18 +65,7 @@ pub struct DeviceOnline {
     pub id: String,
 }
 
-/// Transfer progress reported by the sync service.
-#[derive(Clone, Debug, Serialize, Type)]
-pub struct SyncProgress {
-    /// The device being synchronized.
-    pub device_id: String,
-    /// Bytes delivered during the session.
-    #[specta(type = specta_typescript::Number)]
-    pub bytes_sent: u64,
-    /// Bytes expected for the session.
-    #[specta(type = specta_typescript::Number)]
-    pub bytes_total: u64,
-}
+pub use crate::sync::SyncProgress;
 
 struct StreamState<T> {
     latest: Option<T>,

@@ -73,6 +73,31 @@ impl<'db> LibraryQueries<'db> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// One lightweight tile per tagged album release, ordered by the library's
+    /// album and artist collation. The grid only requests covers it renders.
+    pub fn album_cards(&self) -> Result<Vec<AlbumCard>, QueryError> {
+        let sql = format!(
+            "SELECT json_array(album, {ALBUM_DISPLAY_ARTIST}, year, compilation),
+             album, {ALBUM_DISPLAY_ARTIST}, year, min(artwork_id)
+             FROM tracks WHERE trim(album) <> ''
+             GROUP BY album, {ALBUM_DISPLAY_ARTIST}, year, compilation
+             ORDER BY min({}), min({}), year, album, {ALBUM_DISPLAY_ARTIST}, compilation",
+            tracks::ALBUM_SORT,
+            tracks::ALBUM_GROUP_SORT
+        );
+        let mut statement = self.db.prepare_cached(&sql)?;
+        let rows = statement.query_map([], |row| {
+            Ok(AlbumCard {
+                key: row.get(0)?,
+                title: row.get(1)?,
+                artist: row.get(2)?,
+                year: row.get(3)?,
+                artwork_id: row.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Lists distinct nonblank artists, with track counts and artist sort overrides.
     pub fn artists(&self) -> Result<Vec<FacetCount>, QueryError> {
         self.facet("artist", tracks::ARTIST_SORT)
@@ -115,7 +140,8 @@ impl<'db> LibraryQueries<'db> {
             "SELECT id, file_path, title,
                     CASE WHEN trim(album) <> '' THEN
                         json_array(album, {ALBUM_DISPLAY_ARTIST}, year, compilation)
-                    END
+                    END, skip_when_shuffling,
+                    CASE WHEN remember_position AND (duration_ms IS NULL OR resume_position_ms < duration_ms) THEN resume_position_ms END
              FROM tracks WHERE missing = 0
              ORDER BY {album_sort}, {group_sort}, year, album, {ALBUM_DISPLAY_ARTIST},
                       compilation, disc_no, track_no, file_path",
@@ -133,6 +159,10 @@ impl<'db> LibraryQueries<'db> {
                     path,
                     title: row.get(2)?,
                     album_key: row.get(3)?,
+                    skip_when_shuffling: row.get(4)?,
+                    resume_position_ms: row
+                        .get::<_, Option<i64>>(5)?
+                        .and_then(|ms| u64::try_from(ms).ok()),
                 });
             }
         }
@@ -146,7 +176,8 @@ impl<'db> LibraryQueries<'db> {
                     CASE WHEN trim(album) <> '' THEN
                         json_array(album, {ALBUM_DISPLAY_ARTIST}, year, compilation)
                     END,
-                    requested.key
+                    requested.key, tracks.skip_when_shuffling,
+                    CASE WHEN tracks.remember_position AND (tracks.duration_ms IS NULL OR tracks.resume_position_ms < tracks.duration_ms) THEN tracks.resume_position_ms END
                FROM json_each(?1) AS requested
                JOIN tracks ON tracks.id = requested.value
               WHERE tracks.missing = 0
@@ -161,6 +192,10 @@ impl<'db> LibraryQueries<'db> {
                     path: PathBuf::from(row.get::<_, String>(1)?),
                     title: row.get(2)?,
                     album_key: row.get(3)?,
+                    skip_when_shuffling: row.get(5)?,
+                    resume_position_ms: row
+                        .get::<_, Option<i64>>(6)?
+                        .and_then(|ms| u64::try_from(ms).ok()),
                 },
             ))
         })?;
@@ -192,6 +227,10 @@ pub struct FolderTrack {
     pub title: Option<String>,
     /// Opaque album identity shared by tracks in the same release.
     pub album_key: Option<String>,
+    /// Ignore this song in a shuffled order unless specifically chosen.
+    pub skip_when_shuffling: bool,
+    /// Valid device-local bookmark for a song with Remember position enabled.
+    pub resume_position_ms: Option<u64>,
 }
 
 /// One album grouping in the library browser.
@@ -207,6 +246,16 @@ pub struct AlbumGroup {
     pub compilation: bool,
     /// Number of tracks in this group.
     pub track_count: i64,
+}
+
+/// Album grid data and an opaque release key used to build a track view.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, specta::Type)]
+pub struct AlbumCard {
+    pub key: String,
+    pub title: String,
+    pub artist: Option<String>,
+    pub year: Option<u16>,
+    pub artwork_id: Option<String>,
 }
 
 /// A library browser label and its membership count.

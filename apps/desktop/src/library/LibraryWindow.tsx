@@ -1,4 +1,5 @@
-import { createSignal, For, Show } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { createMemo, createSignal, For, Show } from "solid-js";
 import type {
   BrowserOption,
   ImportSettings,
@@ -10,6 +11,7 @@ import type {
 import { ColumnBrowser, type Facet, type FacetLabel } from "./ColumnBrowser";
 import { formatTrackTime, ResizeHandle } from "./controls";
 import { Icon, type IconName } from "./Icon";
+import { playlistSourceMime, playlistTrackMime, readPlaylistDrag } from "./playlistDrag";
 import {
   defaultColumnVisible,
   type Track,
@@ -23,17 +25,37 @@ export type { Track } from "./VirtualTable";
 
 export interface SourceGroup {
   label: string;
-  sources: readonly { name: string; icon: IconName; eject?: boolean }[];
+  sources: readonly {
+    id?: string;
+    name: string;
+    icon: IconName;
+    eject?: boolean;
+    online?: boolean;
+    depth?: number;
+    manage?: () => void;
+    dropTracks?: (tracks: string[]) => void;
+    dropPlaylist?: (id: string) => void;
+    dragPlaylist?: boolean;
+  }[];
   /** An optional command shown after the group's sources, such as "Pair a Phone…". */
   action?: { label: string; icon: IconName; run: () => void };
+  orderAction?: { label: string; icon: IconName; run: () => void };
 }
 
 export type Theme = "light" | "dark";
 
 interface WindowProps extends TrackTableProps {
   artworkTrack?: Track;
+  artworkCaption?: { album?: string; artist?: string };
+  artworkDropTarget?: boolean;
+  albumBack?: () => void;
+  albumView?: boolean;
+  onAlbumView?: (show: boolean) => void;
   sources: readonly SourceGroup[];
+  onDisconnectDevice?: (id: string) => void;
   activeSource: string;
+  /** Replaces the browser and track list, for example a phone's sync view. */
+  content?: () => JSX.Element;
   facets: readonly Facet[];
   playing: boolean;
   position: number;
@@ -48,12 +70,14 @@ interface WindowProps extends TrackTableProps {
   importSettings?: ImportSettings;
   syncStatus?: SyncStatus_Serialize;
   onSyncEnabled?: (enabled: boolean) => void;
+  onSyncFixedPort?: (port: number | null) => void;
   devices?: readonly PairedDevice_Serialize[];
   onForgetDevice?: (id: string) => void;
   preferenceBusy?: boolean;
   preferenceError?: string;
   onAddFolder?: () => void;
   onCopyFiles?: (enabled: boolean) => void;
+  onOrganizeMedia?: (enabled: boolean) => void;
   onWatchFolder?: () => void;
   onRemoveWatch?: (path: string) => void;
   sidebarWidth?: number | null;
@@ -246,21 +270,88 @@ function SourceList(props: WindowProps) {
               <ul>
                 <For each={group.sources}>
                   {(source) => (
-                    <li class="source-item">
+                    <li
+                      class={{
+                        "source-item": true,
+                        "source-device": source.eject,
+                        "source-playlist": !!source.manage,
+                      }}
+                      style={
+                        source.depth
+                          ? { "padding-inline-start": `${source.depth * 12}px` }
+                          : undefined
+                      }
+                      onDragOver={(event) => {
+                        if (
+                          (source.dropTracks &&
+                            event.dataTransfer?.types.includes(playlistTrackMime)) ||
+                          (source.dropPlaylist &&
+                            event.dataTransfer?.types.includes(playlistSourceMime))
+                        ) {
+                          event.preventDefault();
+                          event.dataTransfer.dropEffect = "copy";
+                        }
+                      }}
+                      onDrop={(event) => {
+                        const payload = readPlaylistDrag(event.dataTransfer);
+                        if (source.dropTracks && payload) {
+                          event.preventDefault();
+                          source.dropTracks(payload.tracks);
+                        } else if (source.dropPlaylist) {
+                          const id = event.dataTransfer?.getData(playlistSourceMime);
+                          if (id) {
+                            event.preventDefault();
+                            source.dropPlaylist(id);
+                          }
+                        }
+                      }}
+                    >
                       <button
                         type="button"
                         class="source-button"
-                        aria-current={props.activeSource === source.name ? "true" : undefined}
-                        onClick={() => props.onSource?.(source.name)}
+                        draggable={source.dragPlaylist ? "true" : undefined}
+                        onDragStart={(event) => {
+                          if (source.dragPlaylist && source.id && event.dataTransfer) {
+                            event.dataTransfer.setData(playlistSourceMime, source.id);
+                            event.dataTransfer.effectAllowed = "copy";
+                          }
+                        }}
+                        aria-current={
+                          props.activeSource === (source.id ?? source.name) ? "true" : undefined
+                        }
+                        onClick={() => props.onSource?.(source.id ?? source.name)}
                       >
-                        <Icon name={source.icon} /> <span>{source.name}</span>
+                        <Icon name={source.icon} /> <span class="source-name">{source.name}</span>
                       </button>
+                      <Show when={source.manage}>
+                        {(manage) => (
+                          <button
+                            class="eject-button playlist-manage"
+                            type="button"
+                            aria-label={`Manage ${source.name}`}
+                            title="Manage playlist"
+                            onClick={() => manage()()}
+                          >
+                            <Icon name="settings" />
+                          </button>
+                        )}
+                      </Show>
                       <Show when={source.eject}>
+                        <span
+                          class={
+                            source.online ? "device-presence device-online" : "device-presence"
+                          }
+                          aria-label={`${source.name}: ${source.online ? "Online" : "Offline"}`}
+                          role="img"
+                          title={source.online ? "Online" : "Offline"}
+                        />
                         <button
                           type="button"
                           class="eject-button"
-                          aria-label="Eject device"
-                          disabled
+                          aria-label={`Disconnect ${source.name}`}
+                          title="Disconnect"
+                          disabled={!source.online || !props.onDisconnectDevice}
+                          onClick={() => props.onDisconnectDevice?.(source.id ?? source.name)}
                         >
                           <Icon name="eject" />
                         </button>
@@ -281,21 +372,34 @@ function SourceList(props: WindowProps) {
                     </li>
                   )}
                 </Show>
+                <Show when={group.orderAction}>
+                  {(action) => (
+                    <li class="source-item">
+                      <button
+                        type="button"
+                        class="source-button source-action"
+                        onClick={() => action().run()}
+                      >
+                        <Icon name={action().icon} /> <span>{action().label}</span>
+                      </button>
+                    </li>
+                  )}
+                </Show>
               </ul>
             </section>
           )}
         </For>
       </nav>
-      <Show when={props.showArtwork && props.artwork}>
-        {(artwork) => (
-          <figure class="album-art">
-            <img src={artwork()} alt="" />
-            <figcaption>
-              <strong>{(props.artworkTrack ?? props.track)?.album}</strong>
-              <span>{(props.artworkTrack ?? props.track)?.artist}</span>
-            </figcaption>
-          </figure>
-        )}
+      <Show when={props.showArtwork && (props.artwork || props.artworkDropTarget)}>
+        <figure class="album-art" data-artwork-drop={props.artworkDropTarget ? "true" : undefined}>
+          <Show when={props.artwork} fallback={<p class="artwork-drop-empty">Drop artwork here</p>}>
+            {(artwork) => <img src={artwork()} alt="" />}
+          </Show>
+          <figcaption>
+            <strong>{(props.artworkCaption ?? props.artworkTrack ?? props.track)?.album}</strong>
+            <span>{(props.artworkCaption ?? props.artworkTrack ?? props.track)?.artist}</span>
+          </figcaption>
+        </figure>
       </Show>
       <Show when={props.onSidebarResize}>
         {(resize) => <ResizeHandle axis="x" label="Resize sidebar" onResize={resize()} />}
@@ -346,6 +450,15 @@ function StatusBar(props: WindowProps) {
           <Icon name="settings" />
         </summary>
         <div class="appearance-options">
+          <Show when={props.onAlbumView}>
+            <button
+              type="button"
+              class="control"
+              onClick={() => props.onAlbumView?.(!props.albumView)}
+            >
+              {props.albumView ? "View as Songs" : "View as Albums"}
+            </button>
+          </Show>
           <section class="theme-options" aria-label="Theme">
             <Show when={props.showSystemTheme}>
               <button
@@ -409,6 +522,21 @@ function StatusBar(props: WindowProps) {
                 />
                 Copy files to MyTunes Media folder when adding
               </label>
+              <Show when={props.onOrganizeMedia}>
+                <label class="copy-files">
+                  <input
+                    type="checkbox"
+                    checked={props.importSettings?.organize_media ?? false}
+                    disabled={!props.importSettings}
+                    onChange={(event) => {
+                      const enabled = event.currentTarget.checked;
+                      event.currentTarget.checked = props.importSettings?.organize_media ?? false;
+                      props.onOrganizeMedia?.(enabled);
+                    }}
+                  />
+                  Keep MyTunes Media folder organized
+                </label>
+              </Show>
               <span class="watched-folders-label">Watched folders</span>
               <ul class="watched-folders" aria-label="Watched folders">
                 <For each={props.importSettings?.watched_folders ?? []}>
@@ -448,6 +576,11 @@ function StatusBar(props: WindowProps) {
                 />
                 Allow Wi-Fi sync
               </label>
+              <Show when={props.onSyncFixedPort}>
+                {(save) => (
+                  <SyncPortField status={props.syncStatus} onSave={(port) => save()(port)} />
+                )}
+              </Show>
               <p class="sync-state" aria-live="polite">
                 {syncStateText(props.syncStatus)}
               </p>
@@ -457,6 +590,50 @@ function StatusBar(props: WindowProps) {
         </div>
       </details>
     </footer>
+  );
+}
+
+function SyncPortField(props: {
+  status?: SyncStatus_Serialize;
+  onSave: (port: number | null) => void;
+}) {
+  const [draft, setDraft] = createSignal<string>();
+  const configured = () => props.status?.fixed_port ?? null;
+  const value = () => draft() ?? configured()?.toString() ?? "";
+  const port = () => (value() === "" ? null : Number(value()));
+  const valid = () =>
+    value() === "" ||
+    (/^\d{1,5}$/.test(value()) && Number(value()) >= 1 && Number(value()) <= 65535);
+  return (
+    <>
+      <div class="sync-port-setting">
+        <label>
+          Wi-Fi sync port
+          <input
+            type="text"
+            inputmode="numeric"
+            placeholder="Automatic"
+            value={value()}
+            disabled={!props.status}
+            aria-invalid={valid() ? "false" : "true"}
+            onInput={(event) => setDraft(event.currentTarget.value)}
+          />
+        </label>
+        <button
+          type="button"
+          disabled={!props.status || !valid() || port() === configured()}
+          onClick={() => {
+            props.onSave(port());
+            setDraft(undefined);
+          }}
+        >
+          Apply port
+        </button>
+      </div>
+      <p class="sync-state">
+        Leave blank for automatic. Applying a new port interrupts active syncs.
+      </p>
+    </>
   );
 }
 
@@ -510,6 +687,7 @@ function PairedDevices(props: {
 
 function syncStateText(status: SyncStatus_Serialize | undefined): string {
   if (!status) return "";
+  if (status.running && status.error) return status.error;
   if (status.running) return `Paired phones can sync over Wi-Fi (port ${status.port}).`;
   if (status.enabled && status.error) return `Wi-Fi sync could not start: ${status.error}`;
   return "Paired phones can't sync while this is off.";
@@ -517,6 +695,14 @@ function syncStateText(status: SyncStatus_Serialize | undefined): string {
 
 /** Desktop layout shared by the fixture preview and the connected library. */
 export function LibraryWindow(props: WindowProps) {
+  // The aria label, fallback condition and body all read the same child. A
+  // JSX-valued prop here created multiple off-DOM elements.
+  const content = createMemo(() => props.content?.());
+  const activeLabel = () =>
+    props.sources
+      .flatMap((group) => group.sources)
+      .find((source) => (source.id ?? source.name) === props.activeSource)?.name ??
+    props.activeSource;
   return (
     <div
       class="library-window"
@@ -528,15 +714,34 @@ export function LibraryWindow(props: WindowProps) {
       <Toolbar {...props} />
       <div class="library-body">
         <SourceList {...props} />
-        <main class="library-content" aria-label="Music library">
-          <Show when={props.showBrowser}>
-            <ColumnBrowser
-              facets={props.facets}
-              onSelect={props.onFacet}
-              onResize={props.onBrowserResize}
-            />
+        <main class="library-content" aria-label={content() ? activeLabel() : "Music library"}>
+          <Show
+            keyed
+            when={content()}
+            fallback={
+              <>
+                <Show when={props.albumBack}>
+                  {(back) => (
+                    <div class="album-grid-back">
+                      <button type="button" onClick={back()}>
+                        ‹ All Albums
+                      </button>
+                    </div>
+                  )}
+                </Show>
+                <Show when={props.showBrowser}>
+                  <ColumnBrowser
+                    facets={props.facets}
+                    onSelect={props.onFacet}
+                    onResize={props.onBrowserResize}
+                  />
+                </Show>
+                <VirtualTable {...props} />
+              </>
+            }
+          >
+            {(rendered) => rendered}
           </Show>
-          <VirtualTable {...props} />
         </main>
       </div>
       <StatusBar {...props} />
