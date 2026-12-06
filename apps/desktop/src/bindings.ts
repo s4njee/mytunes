@@ -1164,6 +1164,7 @@ export type TrackInfo_Deserialize = {
 	date_added_ms?: number | null,
 	play_count: number,
 	tags: InfoTags_Deserialize,
+	/**  This file's embedded cover, if any, rather than the shared album cover. */
 	artwork_id?: string | null,
 	rating: number,
 	track_gain_db?: number | null,
@@ -1183,6 +1184,7 @@ export type TrackInfo_Serialize = {
 	date_added_ms: number | null,
 	play_count: number,
 	tags: InfoTags_Serialize,
+	/**  This file's embedded cover, if any, rather than the shared album cover. */
 	artwork_id: string | null,
 	rating: number,
 	track_gain_db: number | null,
