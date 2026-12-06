@@ -33,6 +33,23 @@ void main() {
     expect(restored.playbackModes.repeat, PlaybackRepeat.off);
   });
 
+  test(
+    'wheel acceleration defaults off, including when migrating an old session',
+    () {
+      expect(const PodSession().wheelAcceleration, isFalse);
+      expect(PodSession.decode('{}')!.wheelAcceleration, isFalse);
+      expect(
+        PodSession.decode('{"wheelAcceleration":"true"}')!.wheelAcceleration,
+        isFalse,
+      );
+      expect(
+        PodSession.decode(const PodSession(wheelAcceleration: true).encode())!
+            .wheelAcceleration,
+        isTrue,
+      );
+    },
+  );
+
   test('alphabet anchors keep the display order and Unicode initials', () {
     final groups = alphabetAnchors([
       '12',
@@ -155,6 +172,11 @@ void main() {
         expect(find.text(mode.label), findsOneWidget);
       }
       await capture('${brightness.name}-clicker');
+      await _back(tester);
+      await _select(tester, DeviceSetting.wheelAcceleration.index);
+      expect(find.text('Off'), findsOneWidget);
+      expect(find.text('CURRENT'), findsOneWidget);
+      await capture('${brightness.name}-wheel-acceleration');
       await _back(tester);
       await _back(tester);
       await _select(tester, 2); // Now Playing.
@@ -842,6 +864,8 @@ void main() {
         ),
       );
     }
+    await choose(DeviceSetting.wheelAcceleration, 1);
+    expect(_wheel(tester).accelerates, isFalse);
 
     await _select(tester, DeviceSetting.about.index);
     expect(find.text('1.2.3'), findsOneWidget);
@@ -853,6 +877,7 @@ void main() {
     await tester.pump();
     final saved = PodSession.decode(library.settings[PodSession.storageKey])!;
     expect(saved.clicker, WheelClicker.off);
+    expect(saved.wheelAcceleration, isTrue);
     expect(saved.theme, ThemeMode.dark);
     expect(saved.equalizer.preset, EqPreset.bassBooster);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -872,6 +897,18 @@ void main() {
     expect(library.volumeCap, 0.35);
     expect(library.gapless, false);
     expect(library.gains, EqPreset.bassBooster.curve);
+
+    await _back(tester);
+    await _select(tester, 3); // Queue.
+    expect(_navigation(tester).screen, PodScreen.queue);
+    expect(_wheel(tester).accelerates, isTrue);
+    await _back(tester);
+    await _select(
+      tester,
+      2,
+    ); // Now Playing scrubs or rates, it never accelerates.
+    expect(_navigation(tester).screen, PodScreen.nowPlaying);
+    expect(_wheel(tester).accelerates, isFalse);
   });
 
   test('presets preserve the custom curve and an edit switches to Custom', () {

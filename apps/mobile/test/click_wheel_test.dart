@@ -149,6 +149,50 @@ void main() {
     expect(presses, 0);
   });
 
+  testWidgets('opt-in acceleration emits haptics and sound for every step', (
+    tester,
+  ) async {
+    final haptics = _captureHaptics(tester);
+    final steps = <int>[];
+    var clicks = 0;
+    for (final accelerates in [false, true]) {
+      await tester.pumpWidget(
+        _app(
+          ClickWheel(
+            screen: PodScreen.songs,
+            accelerates: accelerates,
+            onStep: steps.add,
+            onClickSound: () => clicks++,
+          ),
+        ),
+      );
+      steps.clear();
+      haptics.clear();
+      clicks = 0;
+      final centre = tester.getCenter(_surface());
+      final drag = await tester.startGesture(_point(centre, -48));
+      for (var step = 0; step < 42; step++) {
+        await drag.moveTo(
+          _point(centre, -48 + (step + 1) * MtWheel.detentDegrees),
+          timeStamp: Duration(milliseconds: step * 25),
+        );
+      }
+      await drag.up();
+      final total = accelerates ? 65 : 42;
+      expect(steps, List.filled(total, 1));
+      expect(haptics, List.filled(total, 'HapticFeedbackType.selectionClick'));
+      expect(clicks, total);
+
+      final nextDrag = await tester.startGesture(_point(centre, -48));
+      await nextDrag.moveTo(
+        _point(centre, -35),
+        timeStamp: const Duration(milliseconds: 1050),
+      );
+      await nextDrag.up();
+      expect(steps.length, total + 1);
+    }
+  });
+
   testWidgets(
     '600 ms centre hold takes the long action without a short press',
     (tester) async {

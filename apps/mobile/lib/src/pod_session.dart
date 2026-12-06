@@ -25,6 +25,7 @@ class PodSession {
     this.equalizer = const EqualizerSettings(),
     this.playbackModes = const PlaybackModes(),
     this.clicker = WheelClicker.both,
+    this.wheelAcceleration = false,
   });
 
   static const storageKey = 'pod_session';
@@ -43,6 +44,7 @@ class PodSession {
   final EqualizerSettings equalizer;
   final PlaybackModes playbackModes;
   final WheelClicker clicker;
+  final bool wheelAcceleration;
 
   static PodSession? decode(String? json) {
     if (json == null) return null;
@@ -75,6 +77,7 @@ class PodSession {
       ),
       clicker:
           WheelClicker.values.asNameMap()[data['clicker']] ?? WheelClicker.both,
+      wheelAcceleration: data['wheelAcceleration'] == true,
     );
   }
 
@@ -115,5 +118,6 @@ class PodSession {
     },
     'playbackModes': playbackModes.toJson(),
     'clicker': clicker.name,
+    'wheelAcceleration': wheelAcceleration,
   });
 }

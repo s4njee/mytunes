@@ -170,6 +170,7 @@ class _LibraryHomeState extends State<_LibraryHome>
   String? _settingsError;
   String? _appVersion;
   WheelClicker _clicker = WheelClicker.both;
+  bool _wheelAcceleration = false;
   static const _settingsPlatform = MethodChannel('mytunes/platform');
   bool _hasPlayed = false;
   bool _playing = false;
@@ -248,6 +249,7 @@ class _LibraryHomeState extends State<_LibraryHome>
       _volume = saved.volumePercent;
       _theme = saved.theme;
       _clicker = saved.clicker;
+      _wheelAcceleration = saved.wheelAcceleration;
       widget.onThemeChanged(_theme);
       await _restoreQueue(library, saved);
       _screen = saved.startScreen(DateTime.now(), hasQueue: _queue.isNotEmpty);
@@ -325,6 +327,7 @@ class _LibraryHomeState extends State<_LibraryHome>
       equalizer: _equalizer,
       playbackModes: _playbackModes,
       clicker: _clicker,
+      wheelAcceleration: _wheelAcceleration,
     ).encode();
     _saves = _saves.then((_) async {
       try {
@@ -1067,6 +1070,7 @@ class _LibraryHomeState extends State<_LibraryHome>
     DeviceSetting.eqPreset => _equalizer.preset.label,
     DeviceSetting.volumeLimit => _volumeCapLabel(_equalizer.volumeCapPercent),
     DeviceSetting.clicker => _clicker.label,
+    DeviceSetting.wheelAcceleration => _onOff(_wheelAcceleration),
     DeviceSetting.gapless => _onOff(_equalizer.gapless),
     DeviceSetting.about => null,
     DeviceSetting.unpair => _sync?.computer?.serverName ?? 'Not paired',
@@ -1142,6 +1146,17 @@ class _LibraryHomeState extends State<_LibraryHome>
       _clicker,
       (clicker) => clicker.label,
       _changeClicker,
+    ),
+    DeviceSetting.wheelAcceleration => SettingChoices.forValues(
+      setting,
+      const [false, true],
+      _wheelAcceleration,
+      _onOff,
+      (enabled) {
+        if (_wheelAcceleration == enabled) return;
+        setState(() => _wheelAcceleration = enabled);
+        _scheduleSave();
+      },
     ),
     DeviceSetting.gapless => SettingChoices.forValues(
       setting,
@@ -1888,6 +1903,11 @@ class _LibraryHomeState extends State<_LibraryHome>
             final bands = EqualizerSettings.frequencies;
             return ClickWheel(
               screen: navigation.screen,
+              accelerates:
+                  _wheelAcceleration &&
+                  (navigation.screen == PodScreen.queue ||
+                      (navigation.screen == PodScreen.browse &&
+                          browse?.alphabetical == false)),
               haptics: _clicker.usesHaptics,
               onClickSound: _clicker.playsSound
                   ? () => unawaited(_playWheelClick())

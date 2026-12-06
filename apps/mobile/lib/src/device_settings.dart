@@ -8,6 +8,7 @@ enum DeviceSetting {
   eqPreset('EQ preset'),
   volumeLimit('Volume limit'),
   clicker('Clicker'),
+  wheelAcceleration('Wheel Acceleration'),
   gapless('Gapless'),
   about('About'),
   unpair('Unpair');

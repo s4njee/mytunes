@@ -711,6 +711,7 @@ The packaged desktop smoke passed in both themes on WebKitGTK and WebView2. The 
   - _Verified 2026-12-06: The existing E4.S5 sound path and M5 Settings picker cover the first story. New gesture tests check default Both and all four modes against real detents, separately counting sound requests and haptic calls. The original waveform and dual licence are documented in [the asset register](assets/LICENSES.md). The [E4.S5 physical iPhone check](docs/decisions/0018-e4s5-wheel-click.md) verified that Silent mode mutes the click while music continues. The installed Android test passed and the picker was checked in [light](design/wheel-clicker/android-light.png) and [dark](design/wheel-clicker/android-dark.png). [All nine CI checks](https://github.com/s4njee/mytunes/actions/runs/47655295375) passed, including native Android and iPhone Simulator integration._
 - [ ] **E12.S2 Wheel acceleration (opt-in).** As a user with a huge library, I want faster scrolling so that I don't spin forever.
   - AC1: An optional setting where sustained fast rotation (> 3 steps per 100 ms for > 500 ms) emits 2×, then 4× steps. Haptics fire per **emitted** step (handoff note). Default off, preserving the 1:1 handoff behaviour.
+  - _Progress 2026-12-06: The setting defaults to Off, persists locally, and is wired for the queue and non-alphabetical browse lists. Tests cover the 2× and 4× timing, release, pause, direction changes, and one haptic request per emitted step. Alphabetical-list behavior awaits Q12._
 - [ ] **E12.S3 EQ presets.** As a listener, I want named EQ presets so that I can switch sounds quickly.
   - AC1: Presets: Flat, Acoustic, Bass Booster, Bass Reducer, Classical, Dance, Electronic, Hip-Hop, Jazz, Loudness, Rock, Spoken Word, Treble Booster, Treble Reducer, Vocal Booster, plus Custom (the EQ screen's live gains). The Equalizer header right-hand metadata shows the preset name (`Custom` per handoff).
   - AC2: The same presets exist on the desktop (Window ▸ Equalizer), but desktop and phone EQ are independent settings.
@@ -792,6 +793,7 @@ The packaged desktop smoke passed in both themes on WebKitGTK and WebView2. The 
 | Q9 | ~~Approve the Shuffle and Repeat indicators in the Now Playing header?~~ | E10.S2 design gate | Owner approved both themes on 2026-12-05. See [ADR-0045](docs/decisions/0045-now-playing-shuffle-repeat-indicators.md). |
 | Q10 | ~~Approve the Now Playing rating mode?~~ | E10.S5 design gate | Owner approved the light and dark designs and RATE / DONE wheel interaction on 2026-12-05. See [ADR-0046](docs/decisions/0046-now-playing-rating-mode.md). |
 | Q11 | Can the remaining E1 physical iPhone tests run on free Personal Team provisioning? | Physical-device spike exit | An app pairing and transfer were later recorded in M4. The E1.S3 Bonjour, background/resume, and provisioning checklist still needs its own evidence. |
+| Q12 | When Wheel Acceleration is on, should alphabetical lists speed up by row or keep their alphabet jump? | E12.S2 interaction | Await owner choice. With acceleration off, keep the M5 alphabet jump and original detent behavior. |
 
 ---
 

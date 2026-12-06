@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart';
 import 'pod_navigation.dart';
 import 'theme/mt_theme.dart';
 import 'theme/tokens.g.dart';
+import 'wheel_acceleration.dart';
 import 'wheel_detents.dart';
 
 /// The fixed labels and buttons surround a freely rotating ring.
@@ -27,6 +28,7 @@ class ClickWheel extends StatefulWidget {
     this.onCentreHold,
     this.haptics = true,
     this.onClickSound,
+    this.accelerates = false,
     this.centreLabel,
     this.hint,
   });
@@ -35,7 +37,8 @@ class ClickWheel extends StatefulWidget {
   final bool playing;
   final String? eqBand;
 
-  /// Called once for each detent with +1 clockwise or -1 counterclockwise.
+  /// Called for each emitted step with +1 clockwise or -1 counterclockwise.
+  /// A physical detent normally emits one step.
   final ValueChanged<int>? onStep;
   final VoidCallback? onDragEnd;
   final VoidCallback? onMenu;
@@ -46,6 +49,9 @@ class ClickWheel extends StatefulWidget {
   final VoidCallback? onCentreHold;
   final bool haptics;
   final VoidCallback? onClickSound;
+
+  /// Allow a sustained ring drag to emit more than one step per detent.
+  final bool accelerates;
 
   /// Replaces the screen's centre label (for flows outside the library, such
   /// as pairing and syncing).
@@ -70,6 +76,7 @@ class _ClickWheelState extends State<ClickWheel> {
   bool _tapCancelled = false;
   Timer? _centreHold;
   WheelDetents? _drag;
+  final _acceleration = WheelAcceleration();
   double _rotation = 0;
 
   void _pointerDown(PointerDownEvent event) {
@@ -108,9 +115,14 @@ class _ClickWheelState extends State<ClickWheel> {
     if (motion.delta != 0) setState(() => _rotation += motion.delta);
     final direction = motion.steps.sign;
     for (var step = 0; step < motion.steps.abs(); step++) {
-      if (widget.haptics) unawaited(HapticFeedback.selectionClick());
-      widget.onClickSound?.call();
-      widget.onStep?.call(direction);
+      final emitted = widget.accelerates
+          ? _acceleration.step(event.timeStamp, direction)
+          : 1;
+      for (var i = 0; i < emitted; i++) {
+        if (widget.haptics) unawaited(HapticFeedback.selectionClick());
+        widget.onClickSound?.call();
+        widget.onStep?.call(direction);
+      }
     }
   }
 
@@ -137,6 +149,7 @@ class _ClickWheelState extends State<ClickWheel> {
 
   void _finishPointer() {
     _centreHold?.cancel();
+    _acceleration.reset();
     _pointer = null;
     _pressed = null;
     if (_drag != null) {
@@ -150,6 +163,10 @@ class _ClickWheelState extends State<ClickWheel> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.screen != widget.screen || widget.onCentreHold == null) {
       _centreHold?.cancel();
+    }
+    if (oldWidget.screen != widget.screen ||
+        oldWidget.accelerates != widget.accelerates) {
+      _acceleration.reset();
     }
     if (oldWidget.screen != widget.screen) {
       _pointer = null;
