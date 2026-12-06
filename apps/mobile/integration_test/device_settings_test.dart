@@ -7,6 +7,7 @@ import 'package:integration_test/integration_test.dart';
 import 'package:material_ui/material_ui.dart' show ThemeMode;
 import 'package:mytunes_pod/click_wheel.dart';
 import 'package:mytunes_pod/main.dart';
+import 'package:mytunes_pod/now_playing.dart';
 import 'package:mytunes_pod/pod_navigation.dart';
 import 'package:mytunes_pod/src/device_settings.dart';
 import 'package:mytunes_pod/src/equalizer_settings.dart';
@@ -82,6 +83,12 @@ void main() {
         await select(index);
       }
 
+      void expectRatingVisible() {
+        final display = tester.getRect(find.byType(NowPlaying));
+        final rating = tester.getRect(find.text('4 OF 5 STARS'));
+        expect(rating.bottom, lessThanOrEqualTo(display.bottom));
+      }
+
       await tester.pumpWidget(MyTunesPod(library: Future.value(db)));
       await show('Music');
       await select(4); // Root Settings before playback.
@@ -131,23 +138,61 @@ void main() {
       await select(0);
       await show('Clear Playlist');
       if (screenshots) await binding.takeScreenshot('light-on-the-go');
+      final ratedTrack = (await db.onTheGoTracks()).single.id;
       await select(0); // Play the draft's first song using the real engine.
       await show('SHUF · RPT');
       if (screenshots) await binding.takeScreenshot('light-playback-modes');
+      await show('RATE');
+      wheel().onCentre!();
+      await show('DONE');
+      await show('UNRATED');
+      for (var i = 0; i < 4; i++) {
+        wheel().onStep!(1);
+        await tester.pump();
+      }
+      await show('4 OF 5 STARS');
+      for (
+        var i = 0;
+        i < 80 && await db.trackRating(id: ratedTrack) != 4;
+        i++
+      ) {
+        await tester.pump(const Duration(milliseconds: 40));
+      }
+      expect(await db.trackRating(id: ratedTrack), 4);
+      expectRatingVisible();
+      if (screenshots) await binding.takeScreenshot('light-rating');
+      wheel().onCentre!();
+      await show('RATE');
       await db.pause();
       await back();
       await select(1); // Clear Playlist.
-      await show('Clear the playlist?');
+      await show('Keep Playlist');
       await select(1); // Confirm.
       await show('On-The-Go is empty');
       expect(await db.onTheGoTracks(), isEmpty);
       expect((await db.libraryCounts()).songs, 1);
 
+      await back(); // Playlists.
+      await back(); // Music.
+      await back(); // Main menu with Now Playing.
+      await show('Now Playing');
+      await select(5);
+      await choose(DeviceSetting.theme, ThemeMode.dark.index);
+      await back();
+      await select(2); // Now Playing.
+      await show('SHUF · RPT');
+      if (screenshots) await binding.takeScreenshot('dark-playback-modes');
+      wheel().onCentre!();
+      await show('DONE');
+      await show('4 OF 5 STARS');
+      expectRatingVisible();
+      if (screenshots) await binding.takeScreenshot('dark-rating');
+
       await tester.pump(const Duration(milliseconds: 1100));
       final persisted = PodSession.decode(
         await db.settingsGet(key: PodSession.storageKey),
       )!;
-      expect(persisted.theme, ThemeMode.light);
+      expect(persisted.theme, ThemeMode.dark);
       expect(persisted.clicker, WheelClicker.off);
       expect(persisted.playbackModes.repeat, PlaybackRepeat.all);
       expect(persisted.equalizer.soundCheck, isTrue);

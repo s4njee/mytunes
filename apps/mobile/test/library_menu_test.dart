@@ -12,6 +12,7 @@ import 'package:mytunes_pod/alphabet_wheel.dart';
 import 'package:mytunes_pod/albums_grid.dart';
 import 'package:mytunes_pod/click_wheel.dart';
 import 'package:mytunes_pod/main.dart';
+import 'package:mytunes_pod/now_playing.dart';
 import 'package:mytunes_pod/pod_navigation.dart';
 import 'package:mytunes_pod/src/device_settings.dart';
 import 'package:mytunes_pod/src/equalizer_settings.dart';
@@ -582,6 +583,27 @@ void main() {
       expect(find.text('Second track'), findsOneWidget);
       expect(find.text('RATE'), findsOneWidget);
       expect(library.ratings['disc-2-track-1'], isNull);
+    },
+  );
+
+  _libraryTest(
+    'rating and volume are visible above the wheel on a short phone',
+    (tester) async {
+      _portrait(tester);
+      tester.view.physicalSize = const Size(274, 610);
+      tester.view.viewPadding = const FakeViewPadding(top: 60, bottom: 24);
+      final library = _LibraryStub(songCount: 3);
+      await tester.pumpWidget(MyTunesPod(library: Future.value(library)));
+      await tester.pumpAndSettle();
+      await _enterMusic(tester, 2);
+      await _select(tester, 0);
+      await tester.tap(find.text('RATE'));
+      await tester.pumpAndSettle();
+      final display = tester.getRect(find.byType(NowPlaying));
+      for (final label in ['UNRATED', 'VOL']) {
+        final text = tester.getRect(find.text(label));
+        expect(text.bottom, lessThanOrEqualTo(display.bottom), reason: label);
+      }
     },
   );
 

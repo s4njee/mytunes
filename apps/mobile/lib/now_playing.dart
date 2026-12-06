@@ -46,126 +46,175 @@ class NowPlaying extends StatelessWidget {
     final title = track.title ?? 'Untitled';
     final radius = BorderRadius.circular(MtRadius.artwork);
     return LayoutBuilder(
-      builder: (context, constraints) => SingleChildScrollView(
-        child: ConstrainedBox(
-          constraints: BoxConstraints(minHeight: constraints.maxHeight),
-          child: Padding(
-            padding: const EdgeInsets.only(top: 6),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              spacing: MtSpace.nowPlayingGap - 10,
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  spacing: 16,
-                  children: [
-                    SizedBox.square(
-                      dimension: MtSize.nowPlayingArt,
-                      child: DecoratedBox(
-                        decoration: BoxDecoration(
-                          borderRadius: radius,
-                          boxShadow: [
-                            dark
-                                ? const CssBoxShadow(
-                                    color: Color(0x80000000),
-                                    offset: Offset(0, 14),
-                                    blurRadius: 30,
-                                  )
-                                : const CssBoxShadow(
-                                    color: Color(0x2E141E2D),
-                                    offset: Offset(0, 10),
-                                    blurRadius: 24,
-                                  ),
-                          ],
-                        ),
-                        child: CoverArt(
-                          artworkPath: artworkPath,
-                          caption: track.album ?? title,
-                          paletteIndex: paletteIndex,
-                          width: MtSize.nowPlayingArt,
-                          radius: radius,
-                          captionInset: 11,
-                        ),
-                      ),
-                    ),
-                    Expanded(
-                      child: Padding(
-                        padding: const EdgeInsets.only(bottom: 4),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              title,
-                              maxLines: 3,
-                              overflow: TextOverflow.ellipsis,
-                              style: MtType.nowPlayingTitle,
-                            ),
-                            if (track.artist case final artist?) ...[
-                              const SizedBox(height: 5),
-                              Text(
-                                artist,
-                                maxLines: 2,
-                                overflow: TextOverflow.ellipsis,
-                                style: MtType.artist.copyWith(
-                                  color: colors.textSecondary,
-                                ),
-                              ),
-                            ],
-                            if (format != null) ...[
-                              const SizedBox(height: 9),
-                              Text(
-                                format,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: MtType.formatBadge.copyWith(
-                                  color: colors.accent,
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                if (ratingMode)
-                  _Rating(stars: rating, onStep: onRateStep)
-                else
-                  ListenableBuilder(
-                    listenable: Listenable.merge([events, scrubPreview]),
-                    builder: (context, _) {
-                      final event = events.value;
-                      final position = event?.trackId == track.id
-                          ? event!.positionMs.toInt()
-                          : 0;
-                      return _Progress(
-                        position: scrubPreview.value ?? position,
-                        duration: track.durationMs?.toInt() ?? 0,
-                        onSeekStep: onSeekStep,
-                      );
-                    },
-                  ),
-                ValueListenableBuilder(
-                  valueListenable: events,
-                  builder: (context, event, _) => _Volume(
-                    percent: event?.volumePercent ?? defaultVolumePercent,
-                  ),
-                ),
-              ],
+      builder: (context, constraints) {
+        // Keep the stars and progress bar above the fixed wheel on short
+        // displays. Shrink the artwork first, keeping the original sizes when
+        // the handoff layout fits.
+        final scale = MediaQuery.textScalerOf(context);
+        final compact = constraints.maxHeight < 240;
+        final gap = compact ? 6.0 : MtSpace.nowPlayingGap - 10;
+        final controlPadding = compact ? 4.0 : 10.0;
+        final controlGap = compact ? 4.0 : 9.0;
+        final controlHeight =
+            (ratingMode ? _Rating.starSize : MtSize.progressTrack) +
+            scale.scale(MtType.timecode.fontSize!) +
+            controlGap +
+            controlPadding * 2;
+        final volumeHeight = math.max(14.0, scale.scale(10));
+        final artSize = math.min(
+          MtSize.nowPlayingArt,
+          math.min(
+            constraints.maxWidth * 0.48,
+            math.max(
+              56.0,
+              constraints.maxHeight -
+                  6 -
+                  gap * 2 -
+                  controlHeight -
+                  volumeHeight,
             ),
           ),
-        ),
-      ),
+        );
+        return SingleChildScrollView(
+          child: ConstrainedBox(
+            constraints: BoxConstraints(minHeight: constraints.maxHeight),
+            child: Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                spacing: gap,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    spacing: 16,
+                    children: [
+                      SizedBox.square(
+                        dimension: artSize,
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            borderRadius: radius,
+                            boxShadow: [
+                              dark
+                                  ? const CssBoxShadow(
+                                      color: Color(0x80000000),
+                                      offset: Offset(0, 14),
+                                      blurRadius: 30,
+                                    )
+                                  : const CssBoxShadow(
+                                      color: Color(0x2E141E2D),
+                                      offset: Offset(0, 10),
+                                      blurRadius: 24,
+                                    ),
+                            ],
+                          ),
+                          child: CoverArt(
+                            artworkPath: artworkPath,
+                            caption: track.album ?? title,
+                            paletteIndex: paletteIndex,
+                            width: artSize,
+                            radius: radius,
+                            captionInset: 11,
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.only(bottom: 4),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                title,
+                                maxLines: compact
+                                    ? (artSize >= 104 ? 2 : 1)
+                                    : 3,
+                                overflow: TextOverflow.ellipsis,
+                                style: MtType.nowPlayingTitle,
+                              ),
+                              if (track.artist case final artist?) ...[
+                                const SizedBox(height: 5),
+                                Text(
+                                  artist,
+                                  maxLines: compact ? 1 : 2,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: MtType.artist.copyWith(
+                                    color: colors.textSecondary,
+                                  ),
+                                ),
+                              ],
+                              if (format != null &&
+                                  (!compact || artSize >= 80)) ...[
+                                const SizedBox(height: 9),
+                                Text(
+                                  format,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: MtType.formatBadge.copyWith(
+                                    color: colors.accent,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (ratingMode)
+                    _Rating(
+                      stars: rating,
+                      onStep: onRateStep,
+                      padding: controlPadding,
+                      gap: controlGap,
+                    )
+                  else
+                    ListenableBuilder(
+                      listenable: Listenable.merge([events, scrubPreview]),
+                      builder: (context, _) {
+                        final event = events.value;
+                        final position = event?.trackId == track.id
+                            ? event!.positionMs.toInt()
+                            : 0;
+                        return _Progress(
+                          position: scrubPreview.value ?? position,
+                          duration: track.durationMs?.toInt() ?? 0,
+                          onSeekStep: onSeekStep,
+                          padding: controlPadding,
+                          gap: controlGap,
+                        );
+                      },
+                    ),
+                  ValueListenableBuilder(
+                    valueListenable: events,
+                    builder: (context, event, _) => _Volume(
+                      percent: event?.volumePercent ?? defaultVolumePercent,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 }
 
 class _Rating extends StatelessWidget {
-  const _Rating({required this.stars, required this.onStep});
+  const _Rating({
+    required this.stars,
+    required this.onStep,
+    required this.padding,
+    required this.gap,
+  });
+
+  static const starSize = 29.0;
 
   final int? stars;
   final ValueChanged<int>? onStep;
+  final double padding;
+  final double gap;
 
   static String _description(int count) =>
       count == 0 ? 'Unrated' : '$count of 5 stars';
@@ -189,9 +238,9 @@ class _Rating extends StatelessWidget {
       onIncrease: count != null && count < 5 ? () => onStep?.call(1) : null,
       onDecrease: count != null && count > 0 ? () => onStep?.call(-1) : null,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 10),
+        padding: EdgeInsets.symmetric(vertical: padding),
         child: Column(
-          spacing: 9,
+          spacing: gap,
           children: [
             Row(
               mainAxisAlignment: MainAxisAlignment.center,
@@ -199,7 +248,7 @@ class _Rating extends StatelessWidget {
               children: [
                 for (var i = 0; i < 5; i++)
                   CustomPaint(
-                    size: const Size.square(29),
+                    size: const Size.square(starSize),
                     painter: _RatingStar(
                       filled: i < (count ?? 0),
                       color: i < (count ?? 0)
@@ -263,11 +312,15 @@ class _Progress extends StatelessWidget {
     required this.position,
     required this.duration,
     required this.onSeekStep,
+    required this.padding,
+    required this.gap,
   });
 
   final int position;
   final int duration;
   final ValueChanged<int> onSeekStep;
+  final double padding;
+  final double gap;
 
   @override
   Widget build(BuildContext context) {
@@ -292,9 +345,9 @@ class _Progress extends StatelessWidget {
           ? trackTime((elapsed - 4000).clamp(0, duration - 1))
           : null,
       child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 10),
+        padding: EdgeInsets.symmetric(vertical: padding),
         child: Column(
-          spacing: 9,
+          spacing: gap,
           children: [
             ClipRRect(
               borderRadius: BorderRadius.circular(MtRadius.progress),
