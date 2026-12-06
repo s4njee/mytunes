@@ -160,8 +160,21 @@ jobs:
           } finally {
             Pop-Location
           }
-          $env:PATH = "$driverDir;$toolBin;$env:PATH"
-          pnpm e2e
+          # Evergreen WebView2 ignores WebDriver's debugging arguments when
+          # the host is elevated (https://github.com/tauri-apps/wry/issues/1782).
+          winget install --id gerardog.gsudo --exact --source winget --accept-source-agreements --accept-package-agreements --disable-interactivity
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $machinePath = [Environment]::GetEnvironmentVariable('PATH', 'Machine')
+          $userPath = [Environment]::GetEnvironmentVariable('PATH', 'User')
+          $env:PATH = "$driverDir;$toolBin;$env:PATH;$machinePath;$userPath"
+          New-Item -ItemType Directory -Path $env:MYTUNES_E2E_SCREENSHOTS -Force | Out-Null
+          $runnerUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+          foreach ($dir in @($env:GITHUB_WORKSPACE, $env:MYTUNES_E2E_SCREENSHOTS)) {
+            icacls $dir /grant "$($runnerUser):(OI)(CI)M"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          gsudo --integrity Medium pwsh -NoProfile -Command 'pnpm e2e; exit $LASTEXITCODE'
+          exit $LASTEXITCODE
       - name: Upload WebView2 sync screenshots
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v7
