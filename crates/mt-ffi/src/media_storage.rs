@@ -27,9 +27,9 @@ pub(crate) fn open_root(
                 .canonicalize()
                 .context("The phone's Music storage is unavailable")?;
             ensure!(selected.is_dir(), "Music storage is not a directory");
+            let canonical_internal = internal.canonicalize()?;
             ensure!(
-                !selected.starts_with(internal.join("music"))
-                    && !selected.starts_with(internal.join("tmp/sync")),
+                !overlaps_legacy_media(&canonical_internal, &selected),
                 "Music storage cannot be nested under the old media tree"
             );
             let name = selected
@@ -51,6 +51,22 @@ pub(crate) fn open_root(
             .context("Could not move incomplete downloads to Music storage")?;
     }
     Ok(root)
+}
+
+fn overlaps_legacy_media(internal: &Path, selected: &Path) -> bool {
+    let Ok(relative) = selected.strip_prefix(internal) else {
+        return false;
+    };
+    // APFS and NTFS can treat Music and music as the same directory.
+    let mut parts = relative.iter();
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    first.eq_ignore_ascii_case("music")
+        || (first.eq_ignore_ascii_case("tmp")
+            && parts
+                .next()
+                .is_some_and(|part| part.eq_ignore_ascii_case("sync")))
 }
 
 fn stored_root(db: &Connection) -> Result<Option<PathBuf>> {
@@ -229,14 +245,29 @@ mod tests {
     #[test]
     fn a_missing_recorded_volume_does_not_create_a_second_library() -> Result<()> {
         let app = tempfile::tempdir()?;
+        let internal = app.path().join("support");
+        let root = app.path().join("external/Music");
+        fs::create_dir_all(&internal)?;
+        fs::create_dir_all(&root)?;
+        let db_path = internal.join("device.sqlite");
+        let db = mt_db::open_device(&db_path)?;
+        open_root(&db, &internal, Some(&root))?;
+        fs::remove_dir(&root)?;
+        assert!(open_root(&db, &internal, None).is_err());
+        assert!(root_for_sync(&db_path).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_media_roots_that_alias_a_legacy_tree_on_case_insensitive_filesystems() -> Result<()>
+    {
+        let app = tempfile::tempdir()?;
         let root = app.path().join("Music");
         fs::create_dir(&root)?;
-        let db_path = app.path().join("device.sqlite");
-        let db = mt_db::open_device(&db_path)?;
-        open_root(&db, app.path(), Some(&root))?;
-        fs::remove_dir(&root)?;
-        assert!(open_root(&db, app.path(), None).is_err());
-        assert!(root_for_sync(&db_path).is_err());
+        let db = mt_db::open_device(app.path().join("device.sqlite"))?;
+        assert!(open_root(&db, app.path(), Some(&root)).is_err());
+        assert!(root.is_dir());
+        assert!(stored_root(&db)?.is_none());
         Ok(())
     }
 }

@@ -172,9 +172,10 @@ void main() {
       expect(await db.onTheGoTracks(), isEmpty);
       expect((await db.libraryCounts()).songs, 1);
 
-      await back(); // Playlists.
-      await back(); // Music.
-      await back(); // Main menu with Now Playing.
+      for (var i = 0; i < 4 && navigation().screen != PodScreen.menu; i++) {
+        await back();
+      }
+      expect(navigation().screen, PodScreen.menu);
       await show('Now Playing');
       await select(5);
       await choose(DeviceSetting.theme, ThemeMode.dark.index);
