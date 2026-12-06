@@ -586,5 +586,7 @@ pub(crate) const UPSERT_TRACK: &str = "
         sort_album_artist = excluded.sort_album_artist, date_modified = excluded.date_modified,
         replaygain_track_db = excluded.replaygain_track_db,
         replaygain_album_db = excluded.replaygain_album_db,
+        artwork_edit_order = CASE WHEN tracks.artwork_source_id IS excluded.artwork_source_id
+                                  THEN tracks.artwork_edit_order ELSE 0 END,
         artwork_source_id = excluded.artwork_source_id, artwork_source_kind = excluded.artwork_source_kind,
         missing = 0";

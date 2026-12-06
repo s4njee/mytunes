@@ -4,11 +4,12 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 
 const fixture = fileURLToPath(new URL("../../../fixtures/audio/smoke.wav", import.meta.url));
+const firstSong = "00000000-0000-4000-8000-000000000011";
 
 function seed(dbPath) {
   const db = new DatabaseSync(dbPath);
   try {
-    db.exec("PRAGMA busy_timeout=5000");
+    db.exec("PRAGMA busy_timeout=5000; PRAGMA trusted_schema=ON");
     if (db.prepare("SELECT count(*) AS total FROM tracks").get().total !== 0)
       throw new Error("M5 visual checks require a disposable library");
     // The bare SQLite connection lacks MyTunes' registered collations. This
@@ -46,6 +47,15 @@ function seed(dbPath) {
 
 export async function checkM5Library({ dbPath, sessionPath: s, wd, find, settings }) {
   seed(dbPath);
+  // Notify the running catalog that the disposable SQLite fixture changed.
+  const published = await wd("POST", `${s}/execute/async`, {
+    script: `const [id, done] = arguments;
+      window.__TAURI_INTERNALS__.invoke('track_set_checked', { id, checked: true })
+        .then(() => done(true), error => done(error));`,
+    args: [firstSong],
+  });
+  if (published !== true)
+    throw new Error(`Could not publish the seeded Music: ${JSON.stringify(published)}`);
   const capture = process.env.MYTUNES_E2E_SCREENSHOTS;
   if (capture) mkdirSync(capture, { recursive: true });
   const click = async (selector) => wd("POST", `${s}/element/${await find(selector)}/click`, {});
@@ -62,8 +72,23 @@ export async function checkM5Library({ dbPath, sessionPath: s, wd, find, setting
     });
     if (saved !== theme) throw new Error(`M5 could not set the ${theme} theme`);
     await wd("POST", `${s}/refresh`, {});
-    await find(`html[data-theme="${theme}"] .track-table [data-track-index="2"]`);
-    await find('.missing-track-mark[aria-label="Original file missing"]');
+    try {
+      await find(`html[data-theme="${theme}"] .track-table .missing-track-mark`);
+    } catch (error) {
+      const details = await wd("POST", `${s}/execute/async`, {
+        script: `const done = arguments[arguments.length - 1];
+          const theme = document.documentElement.dataset.theme;
+          const main = document.querySelector('main')?.textContent;
+          const invoke = window.__TAURI_INTERNALS__.invoke;
+          invoke('view_open', {spec:{}}).then(view =>
+            invoke('view_rows', {viewId:view.view_id, offset:0, limit:10})
+          ).then(rows => done({theme, main, rows}), ipcError => done({theme, main, ipcError}));`,
+        args: [],
+      });
+      throw new Error(`The seeded Music view did not open: ${JSON.stringify(details)}`, {
+        cause: error,
+      });
+    }
     await exec(
       `document.querySelector('.missing-track-mark').dispatchEvent(new MouseEvent('dblclick', {bubbles:true}));`,
     );
@@ -86,7 +111,7 @@ export async function checkM5Library({ dbPath, sessionPath: s, wd, find, setting
     await click("#info-tab-Info");
     await find('#info-panel-Info:not([hidden]) input[placeholder="Mixed"][name="title"]');
     await screenshot(`get-info-${theme}`);
-    await click('dialog.get-info[open] .info-actions button[type="button"]');
+    await click('dialog.get-info[open] form > .info-actions button[type="button"]');
 
     await click('summary[aria-label="Preferences"]');
     await exec(
@@ -106,6 +131,21 @@ export async function checkM5Library({ dbPath, sessionPath: s, wd, find, setting
       `Array.from(document.querySelectorAll('.sync-music label')).find((label) => label.textContent.trim() === 'Manually manage music').querySelector('input').click();`,
     );
     await find('[aria-label="Music on this phone"]');
+    if (theme === "light") {
+      await click('summary[aria-label="Preferences"]');
+      await exec(
+        `Array.from(document.querySelectorAll('.appearance-options button')).find((button) => button.textContent.trim() === 'View as Songs').click();`,
+      );
+      await find(".track-table .track-name");
+      await exec(`
+        const name = Array.from(document.querySelectorAll('.track-name')).find((button) => button.textContent.includes('First Light'));
+        const dataTransfer = new DataTransfer();
+        name.closest('tr').dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer }));
+        document.querySelector('.source-device .source-button').dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer }));
+      `);
+      await click(".source-device .source-button");
+      await find('.manual-tracks input[aria-label="Select First Light"]');
+    }
     await screenshot(`manual-${theme}`);
   }
   console.log(

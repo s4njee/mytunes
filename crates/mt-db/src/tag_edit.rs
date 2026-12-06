@@ -1,7 +1,7 @@
 use std::path::Path;
 use std::time::SystemTime;
 
-use mt_meta::tag_write::{PreparedTagWrite, TagEdits, TagWriteError};
+use mt_meta::tag_write::{PreparedTagWrite, TagEdit, TagEdits, TagWriteError};
 use mt_types::TrackId;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior};
 
@@ -114,6 +114,21 @@ pub fn edit_track_info_in_media(
     {
         let mut upsert = transaction.prepare(UPSERT_TRACK)?;
         save_track(&mut upsert, &path, &replacement.track, None, artwork, false)?;
+    }
+    match edits.front_cover {
+        TagEdit::Set(_) => {
+            transaction.execute(
+                "UPDATE tracks SET artwork_edit_order = (SELECT coalesce(max(artwork_edit_order), 0) + 1 FROM tracks) WHERE id = ?1",
+                [&id.0],
+            )?;
+        }
+        TagEdit::Clear => {
+            transaction.execute(
+                "UPDATE tracks SET artwork_edit_order = 0 WHERE id = ?1",
+                [&id.0],
+            )?;
+        }
+        TagEdit::Keep => {}
     }
     if let Some(rating) = edits.rating_value() {
         let timestamp = SystemTime::UNIX_EPOCH

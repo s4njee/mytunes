@@ -44,6 +44,77 @@ fn rename() -> TagEdits {
 }
 
 #[test]
+fn the_latest_explicit_cover_is_shared_by_the_album() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut db, first_path, first) = import_tone(dir.path());
+    let second_path = dir.path().join("z-second.wav");
+    fs::write(
+        &second_path,
+        wav_bytes(&sine(44_100, 16, &[220.0], 0.1, 0.5)),
+    )
+    .unwrap();
+    scan_library_folder(&mut db, dir.path(), |_| {}).unwrap();
+    let second_path = second_path.canonicalize().unwrap();
+    let second = TrackId(
+        db.query_row(
+            "SELECT id FROM tracks WHERE file_path = ?1",
+            [second_path.to_str()],
+            |row| row.get(0),
+        )
+        .unwrap(),
+    );
+    for (id, color) in [(&first, [255, 0, 0]), (&second, [0, 0, 255])] {
+        let cover = image::RgbImage::from_pixel(20, 20, image::Rgb(color));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        cover.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        edit_track_tags(
+            &mut db,
+            id,
+            &TagEdits {
+                album: TagEdit::Set("Tour".into()),
+                album_artist: TagEdit::Set("Band".into()),
+                front_cover: TagEdit::Set(bytes.into_inner()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    let cover_id = |db: &Connection, id: &TrackId| -> String {
+        db.query_row(
+            "SELECT artwork_id FROM tracks WHERE id = ?1",
+            [&id.0],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    let first_image = track_info(&db, &first)
+        .unwrap()
+        .unwrap()
+        .artwork_id
+        .unwrap();
+    let second_image = track_info(&db, &second)
+        .unwrap()
+        .unwrap()
+        .artwork_id
+        .unwrap();
+    assert_ne!(first_image, second_image);
+    assert_eq!(cover_id(&db, &first), second_image);
+    assert_eq!(cover_id(&db, &second), second_image);
+
+    edit_track_tags(&mut db, &first, &rename()).unwrap();
+    // Force a fresh tag read to check that reimporting keeps the chosen cover.
+    db.execute(
+        "UPDATE tracks SET file_mtime_ns = 0 WHERE id = ?1",
+        [&first.0],
+    )
+    .unwrap();
+    assert!(first_path.is_file());
+    scan_library_folder(&mut db, dir.path(), |_| {}).unwrap();
+    assert_eq!(cover_id(&db, &first), second_image);
+    assert_eq!(cover_id(&db, &second), second_image);
+}
+
+#[test]
 fn locate_reconnects_exact_moved_files_and_searches_the_same_folder() {
     use mt_db::recover::{RecoverError, locate_neighbors, locate_track};
     let dir = tempfile::tempdir().expect("fixture directory");
@@ -70,6 +141,8 @@ fn locate_reconnects_exact_moved_files_and_searches_the_same_folder() {
         locate_neighbors(&mut db, &id).expect("nothing else to recover"),
         0
     );
+    let relocated = relocated.canonicalize().expect("canonical relocated path");
+    let neighbor = neighbor.canonicalize().expect("canonical neighboring path");
     let repaired: u32 = db.query_row("SELECT count(*) FROM tracks WHERE missing = 0 AND file_rev = 1 AND file_path IN (?1, ?2)", (relocated.to_str(), neighbor.to_str()), |row| row.get(0)).expect("new paths and unchanged revisions");
     assert_eq!(repaired, 2);
 }

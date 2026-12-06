@@ -41,6 +41,7 @@ pub struct TrackInfo {
     pub date_added_ms: Option<i64>,
     pub play_count: u32,
     pub tags: InfoTags,
+    /// This file's embedded cover, if any, rather than the shared album cover.
     pub artwork_id: Option<String>,
     pub rating: u8,
     pub track_gain_db: Option<f64>,
@@ -64,7 +65,8 @@ pub fn track_info(db: &Connection, id: &TrackId) -> rusqlite::Result<Option<Trac
         "SELECT id, file_path, codec, size_bytes, bitrate, sample_rate, date_added, play_count,
                 title, artist, album, album_artist, genre, composer, sort_title, sort_artist,
                 sort_album, sort_album_artist, year, track_no, track_total, disc_no, disc_total,
-                compilation, artwork_id, rating, replaygain_track_db, replaygain_album_db,
+                compilation, CASE WHEN artwork_source_kind < 2 THEN artwork_source_id END,
+                rating, replaygain_track_db, replaygain_album_db,
                 remember_position, skip_when_shuffling
          FROM tracks WHERE id = ?1",
     )?
