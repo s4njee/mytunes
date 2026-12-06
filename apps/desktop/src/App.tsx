@@ -308,7 +308,7 @@ export function App() {
     setActiveSource(id);
     setPlaylistSort(undefined);
     setSelection(choices);
-    setSelectedRow(undefined);
+    clearTrackSelection();
     setOpenedAlbum(undefined);
     setAlbumSelection(undefined);
     if (id === "Music" && albumsMode()) void refreshAlbums();
@@ -333,12 +333,11 @@ export function App() {
   }
 
   function switchAlbumView(showAlbums: boolean) {
-    gridSelection = undefined;
     if (activeSource() !== "Music") selectSource("Music");
     setAlbumsMode(showAlbums);
     setOpenedAlbum(undefined);
     setAlbumSelection(undefined);
-    setSelectedRow(undefined);
+    clearTrackSelection();
     if (showAlbums) void refreshAlbums();
     else
       void loadView(currentSpec(settings()?.sort ?? null, undefined, null, null)).catch(() =>
@@ -347,10 +346,9 @@ export function App() {
   }
 
   function openRelease(album: Album) {
-    gridSelection = undefined;
     setAlbumSelection(album.key);
     setOpenedAlbum(album.key);
-    setSelectedRow(undefined);
+    clearTrackSelection();
     const choices = { Genre: null, Artist: null, Album: null };
     setSelection(choices);
     void loadView(currentSpec(null, choices, null, album.key)).catch(() =>
@@ -479,6 +477,11 @@ export function App() {
         }
       })
       .catch(() => undefined);
+  }
+
+  function clearTrackSelection() {
+    trackSelection([]);
+    setSelectedRow(undefined);
   }
 
   async function openGetInfo(viewId: string, indexes: number[]) {

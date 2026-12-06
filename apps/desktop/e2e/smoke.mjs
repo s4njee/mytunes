@@ -77,9 +77,9 @@ const dbPath = resolve(
   windows ? appData : resolve(appData, "io.github.s4njee.mytunes"),
   "library.sqlite",
 );
-let remoteRequests = 0;
-const server = createServer((_request, response) => {
-  remoteRequests += 1;
+const remoteRequests = [];
+const server = createServer((request, response) => {
+  remoteRequests.push(`${request.method} ${request.url}`);
   response.writeHead(200, { "content-type": "text/html" });
   response.end("Remote content");
 });
@@ -251,14 +251,25 @@ try {
   });
   if (violation !== "img-src") throw new Error(`Remote image protection: ${violation}`);
 
+  const locationBefore = await wd("POST", `${s}/execute/sync`, {
+    script: "return window.location.href;",
+    args: [],
+  });
   await wd("POST", `${s}/execute/sync`, {
     script: "window.location.href = arguments[0];",
     args: [remote],
   });
   await sleep(250);
-  const url = await wd("GET", `${s}/url`);
-  if (url === remote || remoteRequests !== 0)
-    throw new Error("The webview requested remote content");
+  // A driver can report an attempted navigation before the webview cancels
+  // it. Check the committed document and what the HTTP server received.
+  const locationAfter = await wd("POST", `${s}/execute/sync`, {
+    script: "return window.location.href;",
+    args: [],
+  });
+  if (locationAfter !== locationBefore || remoteRequests.length > 0)
+    throw new Error(
+      `Remote navigation check failed: ${JSON.stringify({ locationBefore, locationAfter, remoteRequests })}`,
+    );
 
   console.log(`window title: ${title}`);
   const message = await wd("GET", `${s}/element/${await find(".library-summary")}/text`);
