@@ -95,19 +95,25 @@ exposes no `performance.memory`).
 
 ## Gaps and follow-ups
 
-- **Windows (WebView2) and macOS (WKWebView) numbers are still pending**
-  (E1.S1 AC2's cross-engine check). They need either the first GitHub CI
-  run (E0.S2, blocked on pushing the repo) or a manual run on the owner's
-  machines: build the spike branch, launch with
-  `MT_SPIKE_AUTORUN=full MT_SPIKE_RESULTS=<path>`, read the JSONL. Expect
-  ≥ WebKitGTK numbers; treat < 55 fps on WebView2 as a blocker to file
-  against plan §2.3 R8.
-- **Drag-drop (AC3) is implemented and wired end to end** (window
-  `DragDrop` → typed `DroppedFiles` specta event → footer panel), and
-  the E2E smoke proves the app boots with the listener registered — but
-  the physical OS drag needs one manual verification: drag any file from
-  the file manager onto the spike window; the footer's "dropped N" count
-  and the panel must show the absolute path. 5 seconds of owner time.
+- **WKWebView measured on macOS** (2026-11-19, M1 Max, macOS 26.6.2,
+  production frontend, Rust debug). The first run in Low Power mode
+  averaged 30.0 fps while scrolling and 30.3 fps at idle. With Automatic
+  power mode, the same benchmark averaged 60.1 / 60.0 / 60.0 fps for slow
+  scroll, fast scroll and jumps. The 1% lows were 50.0 / 52.6 / 49.5 fps.
+  A 200-row page took 3 ms median (6 ms max) and the sorts took 22 / 47 /
+  31 ms. The original power setting was restored. See the
+  [Low Power run](../measurements/e1-s1-wkwebview-low-power.jsonl) and
+  [Automatic run](../measurements/e1-s1-wkwebview-automatic.jsonl).
+- **Windows (WebView2) numbers are still pending** (AC2). Build the
+  spike branch on Windows and run with `MT_SPIKE_AUTORUN=full` and
+  `MT_SPIKE_RESULTS` set to a writable path. Compare scrolling, page
+  fetch and sort refresh against AC2. A sustained scroll rate below
+  55 fps merits investigation against plan §2.3 R8.
+- **Drag-drop (AC3) passed on Linux** (2026-11-19). An X11 pointer
+  drag in an isolated Xvfb display moved a test file from Dolphin into the
+  running Tauri/WebKitGTK window. The UI reported `dropped 1` and displayed
+  `/tmp/mytunes-e1s1-drag/table-spike-probe.txt` through the typed event.
+  See [the screenshot](../measurements/e1-s1-linux-file-drop.png).
 - **`rusqlite` 0.43.0 (bundled) and `tokio` 1.54.1** were added as exact
   pins in the spike only. The real schema/query layer belongs to `mt-db`
   (E2), which should re-pin these deliberately; the spike branch must
