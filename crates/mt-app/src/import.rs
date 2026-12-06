@@ -10,7 +10,7 @@ use specta::Type;
 
 use crate::{library::AppError, settings};
 
-const KEY: &str = "desktop.import";
+pub(crate) const KEY: &str = "desktop.import";
 
 /// Preferences shared by manual imports and watched folders.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize, Type)]
@@ -18,6 +18,8 @@ const KEY: &str = "desktop.import";
 pub struct ImportSettings {
     /// Copy newly imported files into MyTunes Media.
     pub copy_files: bool,
+    /// Use artist/album directories for new managed copies and tag edits.
+    pub organize_media: bool,
     /// Canonical folders to monitor recursively.
     pub watched_folders: Vec<PathBuf>,
 }
@@ -71,6 +73,7 @@ impl LibraryImporter {
         let media = ManagedMedia {
             folder: &self.media,
             copy_files: self.settings.copy_files,
+            organize: self.settings.organize_media,
         };
         import_library_paths(&mut self.db, paths, &media, on_progress)
     }

@@ -57,6 +57,7 @@ fn mixed_selection_counts_unique_paths_and_reports_identical_content() {
     let media = ManagedMedia {
         folder: &media,
         copy_files: false,
+        organize: false,
     };
     import_library_paths(&mut db, std::slice::from_ref(&outside), &media, |_| {}).unwrap();
     fs::remove_file(outside).unwrap();
@@ -99,6 +100,7 @@ fn managed_copies_keep_distinct_sources_and_survive_repeat_imports() {
     let mut media = ManagedMedia {
         folder: &media_folder,
         copy_files: true,
+        organize: false,
     };
     let paths = ["one", "two"].map(|name| {
         let folder = dir.path().join(name);
@@ -320,6 +322,7 @@ fn database_failure_rolls_back_the_whole_import() {
     let copy = ManagedMedia {
         folder: &managed,
         copy_files: true,
+        organize: false,
     };
     assert!(matches!(
         import_library_paths(&mut db, std::slice::from_ref(&media), &copy, |_| {}),

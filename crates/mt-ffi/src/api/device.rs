@@ -112,6 +112,8 @@ pub struct BrowseFilter {
     pub artist: Option<String>,
     pub genre: Option<String>,
     pub composer: Option<String>,
+    /// Exclude songs marked Skip when shuffling from a generated queue.
+    pub for_shuffle: Option<bool>,
 }
 
 const BROWSE_FILTER: &str = "(?1 IS NULL OR t.artist = ?1)
@@ -320,16 +322,21 @@ impl DeviceLibrary {
         filter: BrowseFilter,
         album: Option<AlbumId>,
     ) -> Result<Vec<DeviceTrack>> {
+        let shuffle = if filter.for_shuffle.unwrap_or(false) {
+            " AND t.skip_when_shuffling = 0"
+        } else {
+            ""
+        };
         match album {
             None => self.rows(
-                &format!("SELECT {TRACK_FIELDS} FROM tracks t WHERE {BROWSE_FILTER} ORDER BY {SONG_ORDER}"),
+                &format!("SELECT {TRACK_FIELDS} FROM tracks t WHERE {BROWSE_FILTER}{shuffle} ORDER BY {SONG_ORDER}"),
                 params![filter.artist, filter.genre, filter.composer],
                 read_track,
             ),
             Some(album) => self.rows(
                 &format!("SELECT {TRACK_FIELDS} FROM tracks t WHERE {BROWSE_FILTER}
                            AND t.album = ?4 AND ({ALBUM_ARTIST}) IS ?5 AND t.year IS ?6
-                           AND t.compilation = ?7 ORDER BY {ALBUM_TRACK_ORDER}"),
+                           AND t.compilation = ?7{shuffle} ORDER BY {ALBUM_TRACK_ORDER}"),
                 params![filter.artist, filter.genre, filter.composer, album.title, album.artist, album.year, album.compilation],
                 read_track,
             ),

@@ -1,4 +1,5 @@
 export const playlistTrackMime = "application/x-mytunes-tracks+json";
+export const playlistSourceMime = "application/x-mytunes-playlist";
 
 export interface PlaylistDrag {
   tracks: string[];

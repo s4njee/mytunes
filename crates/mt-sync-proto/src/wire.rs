@@ -229,6 +229,9 @@ pub struct PlanResponse {
     pub remove: Vec<Uuid>,
     /// Number of metadata pages to fetch.
     pub metadata_pages: u32,
+    /// Supports fetching missing thumbnails for tracks already present.
+    #[serde(default)]
+    pub artwork_by_id: bool,
     /// Additions in order.
     pub batches: Vec<WireBatch>,
     /// Selected tracks left out.

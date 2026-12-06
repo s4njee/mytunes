@@ -219,13 +219,20 @@ class BrowseFilter {
   final String? genre;
   final String? composer;
 
-  const BrowseFilter({this.artist, this.genre, this.composer});
+  /// Exclude songs marked Skip when shuffling from a generated queue.
+  final bool? forShuffle;
+
+  const BrowseFilter({this.artist, this.genre, this.composer, this.forShuffle});
 
   static Future<BrowseFilter> default_() =>
       RustLib.instance.api.crateApiDeviceBrowseFilterDefault();
 
   @override
-  int get hashCode => artist.hashCode ^ genre.hashCode ^ composer.hashCode;
+  int get hashCode =>
+      artist.hashCode ^
+      genre.hashCode ^
+      composer.hashCode ^
+      forShuffle.hashCode;
 
   @override
   bool operator ==(Object other) =>
@@ -234,7 +241,8 @@ class BrowseFilter {
           runtimeType == other.runtimeType &&
           artist == other.artist &&
           genre == other.genre &&
-          composer == other.composer;
+          composer == other.composer &&
+          forShuffle == other.forShuffle;
 }
 
 /// One value in a metadata group, and the number of matching tracks.

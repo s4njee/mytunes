@@ -26,7 +26,10 @@ uuid = { version = "=1.29.3", features = ["serde"] }
 zstd = "=0.14.5"
 
 [dev-dependencies]
+image = { version = "=0.25.10", default-features = false, features = ["png"] }
+mt-meta.workspace = true
 mt-sync-server.workspace = true
+mt-types.workspace = true
 tempfile = "=3.27.0"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }
 

@@ -11,7 +11,7 @@ import type {
 import { ColumnBrowser, type Facet, type FacetLabel } from "./ColumnBrowser";
 import { formatTrackTime, ResizeHandle } from "./controls";
 import { Icon, type IconName } from "./Icon";
-import { playlistTrackMime, readPlaylistDrag } from "./playlistDrag";
+import { playlistSourceMime, playlistTrackMime, readPlaylistDrag } from "./playlistDrag";
 import {
   defaultColumnVisible,
   type Track,
@@ -34,6 +34,8 @@ export interface SourceGroup {
     depth?: number;
     manage?: () => void;
     dropTracks?: (tracks: string[]) => void;
+    dropPlaylist?: (id: string) => void;
+    dragPlaylist?: boolean;
   }[];
   /** An optional command shown after the group's sources, such as "Pair a Phone…". */
   action?: { label: string; icon: IconName; run: () => void };
@@ -44,6 +46,11 @@ export type Theme = "light" | "dark";
 
 interface WindowProps extends TrackTableProps {
   artworkTrack?: Track;
+  artworkCaption?: { album?: string; artist?: string };
+  artworkDropTarget?: boolean;
+  albumBack?: () => void;
+  albumView?: boolean;
+  onAlbumView?: (show: boolean) => void;
   sources: readonly SourceGroup[];
   onDisconnectDevice?: (id: string) => void;
   activeSource: string;
@@ -70,6 +77,7 @@ interface WindowProps extends TrackTableProps {
   preferenceError?: string;
   onAddFolder?: () => void;
   onCopyFiles?: (enabled: boolean) => void;
+  onOrganizeMedia?: (enabled: boolean) => void;
   onWatchFolder?: () => void;
   onRemoveWatch?: (path: string) => void;
   sidebarWidth?: number | null;
@@ -275,8 +283,10 @@ function SourceList(props: WindowProps) {
                       }
                       onDragOver={(event) => {
                         if (
-                          source.dropTracks &&
-                          event.dataTransfer?.types.includes(playlistTrackMime)
+                          (source.dropTracks &&
+                            event.dataTransfer?.types.includes(playlistTrackMime)) ||
+                          (source.dropPlaylist &&
+                            event.dataTransfer?.types.includes(playlistSourceMime))
                         ) {
                           event.preventDefault();
                           event.dataTransfer.dropEffect = "copy";
@@ -287,12 +297,25 @@ function SourceList(props: WindowProps) {
                         if (source.dropTracks && payload) {
                           event.preventDefault();
                           source.dropTracks(payload.tracks);
+                        } else if (source.dropPlaylist) {
+                          const id = event.dataTransfer?.getData(playlistSourceMime);
+                          if (id) {
+                            event.preventDefault();
+                            source.dropPlaylist(id);
+                          }
                         }
                       }}
                     >
                       <button
                         type="button"
                         class="source-button"
+                        draggable={source.dragPlaylist ? "true" : undefined}
+                        onDragStart={(event) => {
+                          if (source.dragPlaylist && source.id && event.dataTransfer) {
+                            event.dataTransfer.setData(playlistSourceMime, source.id);
+                            event.dataTransfer.effectAllowed = "copy";
+                          }
+                        }}
                         aria-current={
                           props.activeSource === (source.id ?? source.name) ? "true" : undefined
                         }
@@ -367,16 +390,16 @@ function SourceList(props: WindowProps) {
           )}
         </For>
       </nav>
-      <Show when={props.showArtwork && props.artwork}>
-        {(artwork) => (
-          <figure class="album-art">
-            <img src={artwork()} alt="" />
-            <figcaption>
-              <strong>{(props.artworkTrack ?? props.track)?.album}</strong>
-              <span>{(props.artworkTrack ?? props.track)?.artist}</span>
-            </figcaption>
-          </figure>
-        )}
+      <Show when={props.showArtwork && (props.artwork || props.artworkDropTarget)}>
+        <figure class="album-art" data-artwork-drop={props.artworkDropTarget ? "true" : undefined}>
+          <Show when={props.artwork} fallback={<p class="artwork-drop-empty">Drop artwork here</p>}>
+            {(artwork) => <img src={artwork()} alt="" />}
+          </Show>
+          <figcaption>
+            <strong>{(props.artworkCaption ?? props.artworkTrack ?? props.track)?.album}</strong>
+            <span>{(props.artworkCaption ?? props.artworkTrack ?? props.track)?.artist}</span>
+          </figcaption>
+        </figure>
       </Show>
       <Show when={props.onSidebarResize}>
         {(resize) => <ResizeHandle axis="x" label="Resize sidebar" onResize={resize()} />}
@@ -427,6 +450,15 @@ function StatusBar(props: WindowProps) {
           <Icon name="settings" />
         </summary>
         <div class="appearance-options">
+          <Show when={props.onAlbumView}>
+            <button
+              type="button"
+              class="control"
+              onClick={() => props.onAlbumView?.(!props.albumView)}
+            >
+              {props.albumView ? "View as Songs" : "View as Albums"}
+            </button>
+          </Show>
           <section class="theme-options" aria-label="Theme">
             <Show when={props.showSystemTheme}>
               <button
@@ -490,6 +522,21 @@ function StatusBar(props: WindowProps) {
                 />
                 Copy files to MyTunes Media folder when adding
               </label>
+              <Show when={props.onOrganizeMedia}>
+                <label class="copy-files">
+                  <input
+                    type="checkbox"
+                    checked={props.importSettings?.organize_media ?? false}
+                    disabled={!props.importSettings}
+                    onChange={(event) => {
+                      const enabled = event.currentTarget.checked;
+                      event.currentTarget.checked = props.importSettings?.organize_media ?? false;
+                      props.onOrganizeMedia?.(enabled);
+                    }}
+                  />
+                  Keep MyTunes Media folder organized
+                </label>
+              </Show>
               <span class="watched-folders-label">Watched folders</span>
               <ul class="watched-folders" aria-label="Watched folders">
                 <For each={props.importSettings?.watched_folders ?? []}>
@@ -673,6 +720,15 @@ export function LibraryWindow(props: WindowProps) {
             when={content()}
             fallback={
               <>
+                <Show when={props.albumBack}>
+                  {(back) => (
+                    <div class="album-grid-back">
+                      <button type="button" onClick={back()}>
+                        ‹ All Albums
+                      </button>
+                    </div>
+                  )}
+                </Show>
                 <Show when={props.showBrowser}>
                   <ColumnBrowser
                     facets={props.facets}

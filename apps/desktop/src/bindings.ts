@@ -7,97 +7,146 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 /** Commands */
 export const commands = {
 	/**  Connectivity check between the webview and the Rust core. */
-	ping: (options?: InvokeOptions) => typedError<Pong, AppError>(__TAURI_INVOKE("ping", undefined, options)),
+	ping: (options?: InvokeOptions) => typedError<Pong, AppError_Serialize>(__TAURI_INVOKE("ping", undefined, options)),
 	/**  Materialize a sorted track view and return its handle and totals. */
-	viewOpen: (spec: ViewSpec_Deserialize, options?: InvokeOptions) => typedError<OpenedView, AppError>(__TAURI_INVOKE("view_open", { spec }, options)),
+	viewOpen: (spec: ViewSpec_Deserialize, options?: InvokeOptions) => typedError<OpenedView, AppError_Serialize>(__TAURI_INVOKE("view_open", { spec }, options)),
 	/**  Fetch a page of at most 200 tracks for a previously opened view. */
-	viewRows: (viewId: string, offset: number, limit: number, options?: InvokeOptions) => typedError<TrackRow_Serialize[], AppError>(__TAURI_INVOKE("view_rows", { viewId, offset, limit }, options)),
+	viewRows: (viewId: string, offset: number, limit: number, options?: InvokeOptions) => typedError<TrackRow_Serialize[], AppError_Serialize>(__TAURI_INVOKE("view_rows", { viewId, offset, limit }, options)),
 	/**  Read totals for the selected rows of the current snapshot. */
-	viewSelectionStats: (viewId: string, indexes: number[], options?: InvokeOptions) => typedError<SelectionStats, AppError>(__TAURI_INVOKE("view_selection_stats", { viewId, indexes }, options)),
+	viewSelectionStats: (viewId: string, indexes: number[], options?: InvokeOptions) => typedError<SelectionStats, AppError_Serialize>(__TAURI_INVOKE("view_selection_stats", { viewId, indexes }, options)),
 	/**  List the available genre, artist and album choices for a view. */
-	browserFacets: (spec: ViewSpec_Deserialize, options?: InvokeOptions) => typedError<BrowserFacets, AppError>(__TAURI_INVOKE("browser_facets", { spec }, options)),
+	browserFacets: (spec: ViewSpec_Deserialize, options?: InvokeOptions) => typedError<BrowserFacets, AppError_Serialize>(__TAURI_INVOKE("browser_facets", { spec }, options)),
 	/**  Read the window layout and theme from the library settings. */
-	windowSettingsGet: (options?: InvokeOptions) => typedError<WindowSettings_Serialize, AppError>(__TAURI_INVOKE("window_settings_get", undefined, options)),
+	windowSettingsGet: (options?: InvokeOptions) => typedError<WindowSettings_Serialize, AppError_Serialize>(__TAURI_INVOKE("window_settings_get", undefined, options)),
 	/**  Save the window layout and theme to the library. */
-	windowSettingsSave: (settings: WindowSettings_Deserialize, options?: InvokeOptions) => typedError<WindowSettings_Serialize, AppError>(__TAURI_INVOKE("window_settings_save", { settings }, options)),
+	windowSettingsSave: (settings: WindowSettings_Deserialize, options?: InvokeOptions) => typedError<WindowSettings_Serialize, AppError_Serialize>(__TAURI_INVOKE("window_settings_save", { settings }, options)),
 	/**  Open the native folder picker and queue the selected folder for import. */
-	importChooseFolder: (options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("import_choose_folder", undefined, options)),
+	importChooseFolder: (options?: InvokeOptions) => typedError<null, AppError_Serialize>(__TAURI_INVOKE("import_choose_folder", undefined, options)),
 	/**  Read the persisted copy preference and watched folders. */
-	importSettingsGet: (options?: InvokeOptions) => typedError<ImportSettings_Serialize, AppError>(__TAURI_INVOKE("import_settings_get", undefined, options)),
+	importSettingsGet: (options?: InvokeOptions) => typedError<ImportSettings_Serialize, AppError_Serialize>(__TAURI_INVOKE("import_settings_get", undefined, options)),
 	/**  Set whether newly added files are copied to the managed media folder. */
-	importSetCopy: (copyFiles: boolean, options?: InvokeOptions) => typedError<ImportSettings_Serialize, AppError>(__TAURI_INVOKE("import_set_copy", { copyFiles }, options)),
+	importSetCopy: (copyFiles: boolean, options?: InvokeOptions) => typedError<ImportSettings_Serialize, AppError_Serialize>(__TAURI_INVOKE("import_set_copy", { copyFiles }, options)),
+	/**  Keep managed copies organized on import and on later tag edits. */
+	importSetOrganize: (enabled: boolean, options?: InvokeOptions) => typedError<ImportSettings_Serialize, AppError_Serialize>(__TAURI_INVOKE("import_set_organize", { enabled }, options)),
 	/**  Choose a folder with the native picker and start watching it. */
-	importAddWatch: (options?: InvokeOptions) => typedError<ImportSettings_Serialize | null, AppError>(__TAURI_INVOKE("import_add_watch", undefined, options)),
+	importAddWatch: (options?: InvokeOptions) => typedError<ImportSettings_Serialize | null, AppError_Serialize>(__TAURI_INVOKE("import_add_watch", undefined, options)),
 	/**  Stop watching a folder and discard its pending rescan. */
-	importRemoveWatch: (path: string, options?: InvokeOptions) => typedError<ImportSettings_Serialize, AppError>(__TAURI_INVOKE("import_remove_watch", { path }, options)),
+	importRemoveWatch: (path: string, options?: InvokeOptions) => typedError<ImportSettings_Serialize, AppError_Serialize>(__TAURI_INVOKE("import_remove_watch", { path }, options)),
 	/**  Start playing the selected track in the current view order. */
-	playView: (viewId: string, index: number, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("play_view", { viewId, index }, options)),
+	playView: (viewId: string, index: number, options?: InvokeOptions) => typedError<null, AppError_Serialize>(__TAURI_INVOKE("play_view", { viewId, index }, options)),
 	/**  Toggle play and pause in the current queue. */
-	playerToggle: (options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("player_toggle", undefined, options)),
+	playerToggle: (options?: InvokeOptions) => typedError<null, AppError_Serialize>(__TAURI_INVOKE("player_toggle", undefined, options)),
 	/**  Control the desktop transport. */
-	playerControl: (action: PlayerAction, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("player_control", { action }, options)),
+	playerControl: (action: PlayerAction, options?: InvokeOptions) => typedError<null, AppError_Serialize>(__TAURI_INVOKE("player_control", { action }, options)),
 	/**  Get the current tags for a track, including a track outside the viewport. */
-	trackGet: (id: TrackId, options?: InvokeOptions) => typedError<TrackRow_Serialize, AppError>(__TAURI_INVOKE("track_get", { id }, options)),
+	trackGet: (id: TrackId, options?: InvokeOptions) => typedError<TrackRow_Serialize, AppError_Serialize>(__TAURI_INVOKE("track_get", { id }, options)),
+	/**  Read the distinct tracks from the selected positions for Get Info. */
+	tracksInfo: (viewId: string, indexes: number[], options?: InvokeOptions) => typedError<TrackInfo_Serialize[], AppError_Serialize>(__TAURI_INVOKE("tracks_info", { viewId, indexes }, options)),
+	/**
+	 *  Write only changed tags or options, leaving independent files untouched if
+	 *  their edits fail. Inform the library window about every committed change.
+	 */
+	tracksSaveInfo: (ids: TrackId[], patch: TrackInfoPatch_Deserialize, options?: InvokeOptions) => typedError<TrackInfoSave, AppError_Serialize>(__TAURI_INVOKE("tracks_save_info", { ids, patch }, options)),
+	/**  Choose an image in the native picker without exposing its bytes to JavaScript. */
+	trackChooseArtwork: (options?: InvokeOptions) => typedError<string | null, AppError_Serialize>(__TAURI_INVOKE("track_choose_artwork", undefined, options)),
+	/**  List the compact metadata required for the desktop album grid. */
+	albumList: (options?: InvokeOptions) => typedError<AlbumCard_Serialize[], AppError_Serialize>(__TAURI_INVOKE("album_list", undefined, options)),
+	/**  Resolve the selected album release into stable track IDs for bulk artwork. */
+	albumTrackIds: (key: string, options?: InvokeOptions) => typedError<TrackId[], AppError_Serialize>(__TAURI_INVOKE("album_track_ids", { key }, options)),
+	/**  Ask for a missing track's new location and verify it before changing the row. */
+	trackLocate: (id: TrackId, options?: InvokeOptions) => typedError<boolean, AppError_Serialize>(__TAURI_INVOKE("track_locate", { id }, options)),
+	/**  Search only the folder the listener just used to locate a song. */
+	trackLocateNeighbors: (id: TrackId, options?: InvokeOptions) => typedError<number, AppError_Serialize>(__TAURI_INVOKE("track_locate_neighbors", { id }, options)),
 	/**  Change whether the track is included in sync. */
-	trackSetChecked: (id: TrackId, checked: boolean, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("track_set_checked", { id, checked }, options)),
+	trackSetChecked: (id: TrackId, checked: boolean, options?: InvokeOptions) => typedError<null, AppError_Serialize>(__TAURI_INVOKE("track_set_checked", { id, checked }, options)),
 	/**  Reveal a known track in the platform file manager. */
-	trackReveal: (id: TrackId, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("track_reveal", { id }, options)),
+	trackReveal: (id: TrackId, options?: InvokeOptions) => typedError<null, AppError_Serialize>(__TAURI_INVOKE("track_reveal", { id }, options)),
 	/**  Remove selected positions from a current library view. */
-	tracksRemove: (viewId: string, indexes: number[], trashFiles: boolean, options?: InvokeOptions) => typedError<RemovalOutcome, AppError>(__TAURI_INVOKE("tracks_remove", { viewId, indexes, trashFiles }, options)),
+	tracksRemove: (viewId: string, indexes: number[], trashFiles: boolean, options?: InvokeOptions) => typedError<RemovalOutcome, AppError_Serialize>(__TAURI_INVOKE("tracks_remove", { viewId, indexes, trashFiles }, options)),
 	/**  List playlist sources in sibling order. */
-	playlistList: (options?: InvokeOptions) => typedError<PlaylistNode_Serialize[], AppError>(__TAURI_INVOKE("playlist_list", undefined, options)),
+	playlistList: (options?: InvokeOptions) => typedError<PlaylistNode_Serialize[], AppError_Serialize>(__TAURI_INVOKE("playlist_list", undefined, options)),
 	/**  Read a smart playlist's rules for the desktop editor. */
-	playlistSmartGet: (id: PlaylistId, options?: InvokeOptions) => typedError<SmartPlaylist_Serialize, AppError>(__TAURI_INVOKE("playlist_smart_get", { id }, options)),
+	playlistSmartGet: (id: PlaylistId, options?: InvokeOptions) => typedError<SmartPlaylist_Serialize, AppError_Serialize>(__TAURI_INVOKE("playlist_smart_get", { id }, options)),
 	/**  Edit a playlist or folder and invalidate its track views. */
-	playlistEdit: (edit: PlaylistEdit_Deserialize, options?: InvokeOptions) => typedError<PlaylistEditOutcome_Serialize, AppError>(__TAURI_INVOKE("playlist_edit", { edit }, options)),
+	playlistEdit: (edit: PlaylistEdit_Deserialize, options?: InvokeOptions) => typedError<PlaylistEditOutcome_Serialize, AppError_Serialize>(__TAURI_INVOKE("playlist_edit", { edit }, options)),
 	/**  Resolve selected snapshot rows to the track IDs carried in a drag payload. */
-	viewTrackIds: (viewId: string, indexes: number[], options?: InvokeOptions) => typedError<TrackId[], AppError>(__TAURI_INVOKE("view_track_ids", { viewId, indexes }, options)),
+	viewTrackIds: (viewId: string, indexes: number[], options?: InvokeOptions) => typedError<TrackId[], AppError_Serialize>(__TAURI_INVOKE("view_track_ids", { viewId, indexes }, options)),
 	/**  Subscribe to the current transport snapshot and subsequent player events. */
-	subscribePlayer: (channel: Channel<PlayerEvent_Deserialize>, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("subscribe_player", { channel }, options)),
+	subscribePlayer: (channel: Channel<PlayerEvent_Deserialize>, options?: InvokeOptions) => typedError<null, AppError_Serialize>(__TAURI_INVOKE("subscribe_player", { channel }, options)),
 	/**  Subscribe to library scan progress. */
-	subscribeScan: (channel: Channel<ScanUpdate>, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("subscribe_scan", { channel }, options)),
+	subscribeScan: (channel: Channel<ScanUpdate>, options?: InvokeOptions) => typedError<null, AppError_Serialize>(__TAURI_INVOKE("subscribe_scan", { channel }, options)),
 	/**  Subscribe to device sync progress. */
-	subscribeSync: (channel: Channel<SyncProgress_Deserialize>, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("subscribe_sync", { channel }, options)),
+	subscribeSync: (channel: Channel<SyncProgress_Deserialize>, options?: InvokeOptions) => typedError<null, AppError_Serialize>(__TAURI_INVOKE("subscribe_sync", { channel }, options)),
 	/**  Reads the sync preference and server state. */
-	syncStatusGet: (options?: InvokeOptions) => typedError<SyncStatus_Serialize, AppError>(__TAURI_INVOKE("sync_status_get", undefined, options)),
+	syncStatusGet: (options?: InvokeOptions) => typedError<SyncStatus_Serialize, AppError_Serialize>(__TAURI_INVOKE("sync_status_get", undefined, options)),
 	/**  Saves the "Allow Wi-Fi sync" preference, then starts or stops the server. */
-	syncSetEnabled: (enabled: boolean, options?: InvokeOptions) => typedError<SyncStatus_Serialize, AppError>(__TAURI_INVOKE("sync_set_enabled", { enabled }, options)),
+	syncSetEnabled: (enabled: boolean, options?: InvokeOptions) => typedError<SyncStatus_Serialize, AppError_Serialize>(__TAURI_INVOKE("sync_set_enabled", { enabled }, options)),
 	/**  Sets a fixed port or switches back to automatic selection. */
-	syncSetFixedPort: (port: number | null, options?: InvokeOptions) => typedError<SyncStatus_Serialize, AppError>(__TAURI_INVOKE("sync_set_fixed_port", { port }, options)),
+	syncSetFixedPort: (port: number | null, options?: InvokeOptions) => typedError<SyncStatus_Serialize, AppError_Serialize>(__TAURI_INVOKE("sync_set_fixed_port", { port }, options)),
 	/**
 	 *  Opens a five-minute pairing window without changing saved preferences.
 	 *  Returns `None` if the server couldn't start. The status explains why.
 	 */
-	syncPairBegin: (options?: InvokeOptions) => typedError<PairingSheet | null, AppError>(__TAURI_INVOKE("sync_pair_begin", undefined, options)),
+	syncPairBegin: (options?: InvokeOptions) => typedError<PairingSheet | null, AppError_Serialize>(__TAURI_INVOKE("sync_pair_begin", undefined, options)),
 	/**  Closes the pairing window and stops a listener started for pairing only. */
-	syncPairCancel: (options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("sync_pair_cancel", undefined, options)),
+	syncPairCancel: (options?: InvokeOptions) => typedError<null, AppError_Serialize>(__TAURI_INVOKE("sync_pair_cancel", undefined, options)),
 	/**  Lists paired phones. */
-	syncDevicesList: (options?: InvokeOptions) => typedError<PairedDevice_Serialize[], AppError>(__TAURI_INVOKE("sync_devices_list", undefined, options)),
+	syncDevicesList: (options?: InvokeOptions) => typedError<PairedDevice_Serialize[], AppError_Serialize>(__TAURI_INVOKE("sync_devices_list", undefined, options)),
 	/**  Reads the phone's saved preferences, available collections and estimate. */
-	syncDeviceMusicGet: (id: string, options?: InvokeOptions) => typedError<DeviceMusic_Serialize, AppError>(__TAURI_INVOKE("sync_device_music_get", { id }, options)),
+	syncDeviceMusicGet: (id: string, options?: InvokeOptions) => typedError<DeviceMusic_Serialize, AppError_Serialize>(__TAURI_INVOKE("sync_device_music_get", { id }, options)),
 	/**  Saves device music preferences and returns the new capacity estimate. */
-	syncDeviceMusicSave: (id: string, settings: MusicSettings_Deserialize, options?: InvokeOptions) => typedError<MusicEstimate | null, AppError>(__TAURI_INVOKE("sync_device_music_save", { id, settings }, options)),
+	syncDeviceMusicSave: (id: string, settings: MusicSettings_Deserialize, options?: InvokeOptions) => typedError<MusicEstimate | null, AppError_Serialize>(__TAURI_INVOKE("sync_device_music_save", { id, settings }, options)),
+	/**  List the requested songs for a manually managed phone. */
+	syncDeviceManualTracks: (id: string, options?: InvokeOptions) => typedError<ManualTrack_Serialize[], AppError_Serialize>(__TAURI_INVOKE("sync_device_manual_tracks", { id }, options)),
+	/**  Queue additions or removals for the phone's next sync. */
+	syncDeviceManualEdit: (id: string, edit: ManualMusicEdit, options?: InvokeOptions) => typedError<ManualTrack_Serialize[], AppError_Serialize>(__TAURI_INVOKE("sync_device_manual_edit", { id, edit }, options)),
 	/**  Asks a foreground phone to start syncing. */
-	syncDeviceStart: (id: string, options?: InvokeOptions) => typedError<QueueSync, AppError>(__TAURI_INVOKE("sync_device_start", { id }, options)),
+	syncDeviceStart: (id: string, options?: InvokeOptions) => typedError<QueueSync, AppError_Serialize>(__TAURI_INVOKE("sync_device_start", { id }, options)),
 	/**  Paired phones currently sending requests to this desktop. */
-	syncDevicesOnline: (options?: InvokeOptions) => typedError<string[], AppError>(__TAURI_INVOKE("sync_devices_online", undefined, options)),
+	syncDevicesOnline: (options?: InvokeOptions) => typedError<string[], AppError_Serialize>(__TAURI_INVOKE("sync_devices_online", undefined, options)),
 	/**  Ends an active sync without deleting the phone or its settings. */
-	syncDeviceDisconnect: (id: string, options?: InvokeOptions) => typedError<null, AppError>(__TAURI_INVOKE("sync_device_disconnect", { id }, options)),
+	syncDeviceDisconnect: (id: string, options?: InvokeOptions) => typedError<null, AppError_Serialize>(__TAURI_INVOKE("sync_device_disconnect", { id }, options)),
 	/**  Forgets a paired phone. Its next request is refused (E8.S3 AC4). */
-	syncDeviceForget: (id: string, options?: InvokeOptions) => typedError<boolean, AppError>(__TAURI_INVOKE("sync_device_forget", { id }, options)),
+	syncDeviceForget: (id: string, options?: InvokeOptions) => typedError<boolean, AppError_Serialize>(__TAURI_INVOKE("sync_device_forget", { id }, options)),
 };
 
 /** Events */
 export const events = {
+	artworkDropped: makeEvent<ArtworkDropped, ArtworkDropped>("artwork-dropped"),
 	deviceOnline: makeEvent<DeviceOnline, DeviceOnline>("device-online"),
 	devicePaired: makeEvent<DevicePaired, DevicePaired>("device-paired"),
 	libraryChanged: makeEvent<LibraryChanged, LibraryChanged>("library-changed"),
+	switchAlbumView: makeEvent<SwitchAlbumView, SwitchAlbumView>("switch-album-view"),
 	toggleColumnBrowser: makeEvent<ToggleColumnBrowser, ToggleColumnBrowser>("toggle-column-browser"),
 };
 
 /* Types */
+/**  Album grid data and an opaque release key used to build a track view. */
+export type AlbumCard = AlbumCard_Serialize | AlbumCard_Deserialize;
+
+/**  Album grid data and an opaque release key used to build a track view. */
+export type AlbumCard_Deserialize = {
+	key: string,
+	title: string,
+	artist?: string | null,
+	year?: number | null,
+	artwork_id?: string | null,
+};
+
+/**  Album grid data and an opaque release key used to build a track view. */
+export type AlbumCard_Serialize = {
+	key: string,
+	title: string,
+	artist: string | null,
+	year: number | null,
+	artwork_id: string | null,
+};
+
 /**  Errors returned by desktop commands. */
-export type AppError =
+export type AppError = AppError_Serialize | AppError_Deserialize;
+
+/**  Errors returned by desktop commands. */
+export type AppError_Deserialize =
 /**  A page request is outside the supported size. */
 { kind: "page_limit";
 /**  Maximum supported page size. */
@@ -110,6 +159,10 @@ maximum: number } |
 { kind: "watch_folder" } |
 /**  A track's file is unavailable or the selection is stale. */
 { kind: "track_unavailable" } |
+/**  The selected track remains in the library but its original file is gone. */
+{ kind: "missing_track"; id: TrackId; revision?: number | null } |
+/**  A locate operation could not link the selected file. */
+{ kind: "locate_track"; message: string } |
 /**  Opening, decoding, or controlling the player failed. */
 { kind: "playback" } |
 /**  A desktop service could not handle the request. */
@@ -117,7 +170,54 @@ maximum: number } |
 /**  The playlist edit is not valid for the current source. */
 { kind: "playlist";
 /**  Short explanation the user can act on. */
-message: string };
+message: string } |
+/**  Get Info could not prepare a submitted edit. */
+{ kind: "track_edit";
+/**  Actionable reason the edit could not be saved. */
+message: string } |
+/**  The requested music edit is not available for this device. */
+{ kind: "device_music"; message: string };
+
+/**  Errors returned by desktop commands. */
+export type AppError_Serialize =
+/**  A page request is outside the supported size. */
+{ kind: "page_limit";
+/**  Maximum supported page size. */
+maximum: number } |
+/**  The frontend should open a new view after a library change or eviction. */
+{ kind: "view_expired" } |
+/**  SQLite could not read or write the library. */
+{ kind: "library" } |
+/**  A folder cannot be monitored for filesystem changes. */
+{ kind: "watch_folder" } |
+/**  A track's file is unavailable or the selection is stale. */
+{ kind: "track_unavailable" } |
+/**  The selected track remains in the library but its original file is gone. */
+{ kind: "missing_track"; id: TrackId; revision: number | null } |
+/**  A locate operation could not link the selected file. */
+{ kind: "locate_track"; message: string } |
+/**  Opening, decoding, or controlling the player failed. */
+{ kind: "playback" } |
+/**  A desktop service could not handle the request. */
+{ kind: "unavailable" } |
+/**  The playlist edit is not valid for the current source. */
+{ kind: "playlist";
+/**  Short explanation the user can act on. */
+message: string } |
+/**  Get Info could not prepare a submitted edit. */
+{ kind: "track_edit";
+/**  Actionable reason the edit could not be saved. */
+message: string } |
+/**  The requested music edit is not available for this device. */
+{ kind: "device_music"; message: string };
+
+/**  A single artwork-sized image was dropped on the main library window. */
+export type ArtworkDropped = {
+	path: string,
+	/**  Webview coordinates after scaling the native pointer position. */
+	x: number | null,
+	y: number | null,
+};
 
 /**  Browser options in genre, artist and album order. */
 export type BrowserFacets = {
@@ -166,6 +266,12 @@ export type ColumnPreference_Serialize = {
  */
 export type Comparison = { op: "is"; value: Operand } | { op: "contains"; value: string } | { op: "starts_with"; value: string } | { op: "greater_than"; value: number | null } | { op: "less_than"; value: number | null } | { op: "in_range"; lower: number | null; upper: number | null } | { op: "in_last_days"; days: number };
 
+/**
+ *  A change to the embedded front cover. Only an explicit replacement reads a
+ *  local image, and the image bytes stay in Rust.
+ */
+export type CoverEdit = { kind: "keep" } | { kind: "remove" } | { kind: "replace"; path: string };
+
 /**  Initial state for the Music tab. */
 export type DeviceMusic = DeviceMusic_Serialize | DeviceMusic_Deserialize;
 
@@ -210,6 +316,8 @@ export type ImportSettings = ImportSettings_Serialize | ImportSettings_Deseriali
 export type ImportSettings_Deserialize = {
 	/**  Copy newly imported files into MyTunes Media. */
 	copy_files?: boolean,
+	/**  Use artist/album directories for new managed copies and tag edits. */
+	organize_media?: boolean,
 	/**  Canonical folders to monitor recursively. */
 	watched_folders?: string[],
 };
@@ -218,8 +326,62 @@ export type ImportSettings_Deserialize = {
 export type ImportSettings_Serialize = {
 	/**  Copy newly imported files into MyTunes Media. */
 	copy_files: boolean,
+	/**  Use artist/album directories for new managed copies and tag edits. */
+	organize_media: boolean,
 	/**  Canonical folders to monitor recursively. */
 	watched_folders: string[],
+};
+
+/**
+ *  The tags shown in the Get Info editor. Missing values stay distinct from
+ *  strings entered by the listener, which matters in multi-track editing.
+ */
+export type InfoTags = InfoTags_Serialize | InfoTags_Deserialize;
+
+/**
+ *  The tags shown in the Get Info editor. Missing values stay distinct from
+ *  strings entered by the listener, which matters in multi-track editing.
+ */
+export type InfoTags_Deserialize = {
+	title?: string | null,
+	artist?: string | null,
+	album?: string | null,
+	album_artist?: string | null,
+	genre?: string | null,
+	composer?: string | null,
+	sort_title?: string | null,
+	sort_artist?: string | null,
+	sort_album?: string | null,
+	sort_album_artist?: string | null,
+	year?: number | null,
+	track_number?: number | null,
+	track_total?: number | null,
+	disc_number?: number | null,
+	disc_total?: number | null,
+	compilation: boolean,
+};
+
+/**
+ *  The tags shown in the Get Info editor. Missing values stay distinct from
+ *  strings entered by the listener, which matters in multi-track editing.
+ */
+export type InfoTags_Serialize = {
+	title: string | null,
+	artist: string | null,
+	album: string | null,
+	album_artist: string | null,
+	genre: string | null,
+	composer: string | null,
+	sort_title: string | null,
+	sort_artist: string | null,
+	sort_album: string | null,
+	sort_album_artist: string | null,
+	year: number | null,
+	track_number: number | null,
+	track_total: number | null,
+	disc_number: number | null,
+	disc_total: number | null,
+	compilation: boolean,
 };
 
 /**  Notifies the UI to discard pages after the library changes. */
@@ -230,6 +392,36 @@ export type LibraryChanged = {
 
 /**  A count, runtime or storage budget for the ordered results. */
 export type Limit = { unit: "items"; amount: number } | { unit: "minutes"; amount: number | null } | { unit: "gigabytes"; amount: number | null };
+
+/**  One ordered desktop edit to the phone's requested list. */
+export type ManualMusicEdit = { kind: "add_tracks"; ids: string[] } | { kind: "add_playlist"; id: string } | { kind: "remove_tracks"; ids: string[] };
+
+/**  A track selected for a manually managed phone. */
+export type ManualTrack = ManualTrack_Serialize | ManualTrack_Deserialize;
+
+/**  A track selected for a manually managed phone. */
+export type ManualTrack_Deserialize = {
+	id: string,
+	title?: string | null,
+	artist?: string | null,
+	album?: string | null,
+	/**  The current revision has already reached the phone. */
+	installed: boolean,
+	/**  A deleted or missing file cannot be sent until it is restored. */
+	missing: boolean,
+};
+
+/**  A track selected for a manually managed phone. */
+export type ManualTrack_Serialize = {
+	id: string,
+	title: string | null,
+	artist: string | null,
+	album: string | null,
+	/**  The current revision has already reached the phone. */
+	installed: boolean,
+	/**  A deleted or missing file cannot be sent until it is restored. */
+	missing: boolean,
+};
 
 /**  The relationship between the children of a group. */
 export type Match = "all" | "any";
@@ -274,7 +466,7 @@ export type MusicMode =
 "all" |
 /**  Include the union of the specified collections. */
 "selected" |
-/**  Reserved for M5. Leave the device's audio as it is. */
+/**  Include only tracks explicitly chosen for this phone. */
 "manual";
 
 /**  Per-device preferences. Collections are identifiers from the desktop. */
@@ -587,9 +779,7 @@ export type QueueSync =
 /**  A sync is in progress already. */
 "busy" |
 /**  The saved selection needs additional space. */
-"over_capacity" |
-/**  Manual music management is reserved for a later milestone. */
-"manual";
+"over_capacity";
 
 /**  Result of removing tracks and optionally moving their files to Trash. */
 export type RemovalOutcome = {
@@ -673,6 +863,11 @@ export type SortDirection =
 "ascending" |
 /**  Highest or latest values first. */
 "descending";
+
+/**  The native View menu requested Songs or Albums. */
+export type SwitchAlbumView = {
+	albums: boolean,
+};
 
 /**
  *  The running (or last) sync, as the desktop sync view shows it. It carries
@@ -790,6 +985,98 @@ export type SyncStatus_Serialize = {
 	error: string | null,
 };
 
+/**  A field change in a tag edit. */
+export type TagEdit<T> =
+/**  Preserve the field's current value. */
+{ kind: "keep" } |
+/**  Replace the field value. */
+{ kind: "set"; value: T } |
+/**  Remove the field. */
+{ kind: "clear" };
+
+/**  Editable fields in a track's tags. */
+export type TagEdits = TagEdits_Serialize | TagEdits_Deserialize;
+
+/**  Editable fields in a track's tags. */
+export type TagEdits_Deserialize = {
+	/**  Title. */
+	title?: TagEdit<string>,
+	/**  Track artist. */
+	artist?: TagEdit<string>,
+	/**  Album title. */
+	album?: TagEdit<string>,
+	/**  Album artist. */
+	album_artist?: TagEdit<string>,
+	/**  Genre. */
+	genre?: TagEdit<string>,
+	/**  Composer. */
+	composer?: TagEdit<string>,
+	/**  Explicit title used for sorting. */
+	sort_title?: TagEdit<string>,
+	/**  Explicit artist used for sorting. */
+	sort_artist?: TagEdit<string>,
+	/**  Explicit album name used for sorting. */
+	sort_album?: TagEdit<string>,
+	/**  Explicit album artist used for sorting. */
+	sort_album_artist?: TagEdit<string>,
+	/**  Four-digit year. */
+	year?: TagEdit<number>,
+	/**  Track number. */
+	track_number?: TagEdit<number>,
+	/**  Number of tracks on the disc. */
+	track_total?: TagEdit<number>,
+	/**  Disc number. */
+	disc_number?: TagEdit<number>,
+	/**  Number of discs in the release. */
+	disc_total?: TagEdit<number>,
+	/**  Compilation flag. */
+	compilation?: TagEdit<boolean>,
+	/**  Rating on the library's 0 to 100 scale in increments of 20. */
+	rating?: TagEdit<number>,
+	/**  Encoded image bytes for the embedded front cover. */
+	front_cover?: TagEdit<number[]>,
+};
+
+/**  Editable fields in a track's tags. */
+export type TagEdits_Serialize = {
+	/**  Title. */
+	title: TagEdit<string>,
+	/**  Track artist. */
+	artist: TagEdit<string>,
+	/**  Album title. */
+	album: TagEdit<string>,
+	/**  Album artist. */
+	album_artist: TagEdit<string>,
+	/**  Genre. */
+	genre: TagEdit<string>,
+	/**  Composer. */
+	composer: TagEdit<string>,
+	/**  Explicit title used for sorting. */
+	sort_title: TagEdit<string>,
+	/**  Explicit artist used for sorting. */
+	sort_artist: TagEdit<string>,
+	/**  Explicit album name used for sorting. */
+	sort_album: TagEdit<string>,
+	/**  Explicit album artist used for sorting. */
+	sort_album_artist: TagEdit<string>,
+	/**  Four-digit year. */
+	year: TagEdit<number>,
+	/**  Track number. */
+	track_number: TagEdit<number>,
+	/**  Number of tracks on the disc. */
+	track_total: TagEdit<number>,
+	/**  Disc number. */
+	disc_number: TagEdit<number>,
+	/**  Number of discs in the release. */
+	disc_total: TagEdit<number>,
+	/**  Compilation flag. */
+	compilation: TagEdit<boolean>,
+	/**  Rating on the library's 0 to 100 scale in increments of 20. */
+	rating: TagEdit<number>,
+	/**  Encoded image bytes for the embedded front cover. */
+	front_cover: TagEdit<number[]>,
+};
+
 /**  Requested by the native View menu. */
 export type ToggleColumnBrowser = null;
 
@@ -830,6 +1117,103 @@ export type TrackColumn =
 
 /**  Stable public identifier of a library track. */
 export type TrackId = string;
+
+/**  All data needed to show a Get Info panel without exposing a file handle. */
+export type TrackInfo = TrackInfo_Serialize | TrackInfo_Deserialize;
+
+/**  A song that remained unchanged during a batch save. */
+export type TrackInfoIssue = {
+	title: string,
+	message: string,
+};
+
+/**  Fields changed in Get Info. All omitted fields are preserved on each track. */
+export type TrackInfoPatch = TrackInfoPatch_Serialize | TrackInfoPatch_Deserialize;
+
+/**  Fields changed in Get Info. All omitted fields are preserved on each track. */
+export type TrackInfoPatch_Deserialize = {
+	tags?: TagEdits_Deserialize,
+	options?: TrackOptionEdits_Deserialize,
+	cover?: CoverEdit,
+};
+
+/**  Fields changed in Get Info. All omitted fields are preserved on each track. */
+export type TrackInfoPatch_Serialize = {
+	tags: TagEdits_Serialize,
+	options: TrackOptionEdits_Serialize,
+	cover: CoverEdit,
+};
+
+/**
+ *  Report mixed success without discarding which songs were saved. All edits
+ *  to a single song are atomic, and independent songs can still be updated.
+ */
+export type TrackInfoSave = {
+	saved: number,
+	failures: TrackInfoIssue[],
+};
+
+/**  All data needed to show a Get Info panel without exposing a file handle. */
+export type TrackInfo_Deserialize = {
+	id: TrackId,
+	path: string,
+	codec?: string | null,
+	size_bytes?: number | null,
+	bitrate_kbps?: number | null,
+	sample_rate_hz?: number | null,
+	date_added_ms?: number | null,
+	play_count: number,
+	tags: InfoTags_Deserialize,
+	artwork_id?: string | null,
+	rating: number,
+	track_gain_db?: number | null,
+	album_gain_db?: number | null,
+	remember_position: boolean,
+	skip_when_shuffling: boolean,
+};
+
+/**  All data needed to show a Get Info panel without exposing a file handle. */
+export type TrackInfo_Serialize = {
+	id: TrackId,
+	path: string,
+	codec: string | null,
+	size_bytes: number | null,
+	bitrate_kbps: number | null,
+	sample_rate_hz: number | null,
+	date_added_ms: number | null,
+	play_count: number,
+	tags: InfoTags_Serialize,
+	artwork_id: string | null,
+	rating: number,
+	track_gain_db: number | null,
+	album_gain_db: number | null,
+	remember_position: boolean,
+	skip_when_shuffling: boolean,
+};
+
+/**
+ *  Changed library-only playback options. An absent field is deliberately
+ *  ignored so a batch edit cannot overwrite a mixed value.
+ */
+export type TrackOptionEdits = TrackOptionEdits_Serialize | TrackOptionEdits_Deserialize;
+
+/**
+ *  Changed library-only playback options. An absent field is deliberately
+ *  ignored so a batch edit cannot overwrite a mixed value.
+ */
+export type TrackOptionEdits_Deserialize = {
+	remember_position?: boolean | null,
+	skip_when_shuffling?: boolean | null,
+};
+
+/**
+ *  Changed library-only playback options. An absent field is deliberately
+ *  ignored so a batch edit cannot overwrite a mixed value.
+ */
+export type TrackOptionEdits_Serialize = {
+	remember_position: boolean | null,
+	skip_when_shuffling: boolean | null,
+};
 
 /**  Metadata needed to render one row in the desktop track list. */
 export type TrackRow = TrackRow_Serialize | TrackRow_Deserialize;
@@ -941,7 +1325,9 @@ export type ViewSource =
 /**  A stored playlist in position order unless a sort is specified. */
 { kind: "playlist";
 /**  Stable playlist ID. */
-playlist_id: PlaylistId };
+playlist_id: PlaylistId } |
+/**  All tracks in one exact album release. */
+{ kind: "album"; key: string };
 
 /**  The source, sort, and filters used to build a library snapshot. */
 export type ViewSpec = ViewSpec_Serialize | ViewSpec_Deserialize;

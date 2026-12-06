@@ -18,6 +18,7 @@ const DEVICE_SCHEMA: Schema = Schema {
         (3, include_str!("../migrations/device/V3.sql")),
         (4, include_str!("../migrations/device/V4.sql")),
         (5, include_str!("../migrations/device/V5.sql")),
+        (6, include_str!("../migrations/device/V6.sql")),
     ],
 };
 

@@ -33,6 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &ManagedMedia {
                 folder: &media,
                 copy_files: false,
+                organize: false,
             },
             |_| {},
         )?;

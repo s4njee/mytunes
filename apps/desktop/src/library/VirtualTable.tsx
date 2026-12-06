@@ -23,6 +23,7 @@ export interface Track {
   rating: number;
   plays: number;
   checked: boolean;
+  missing?: boolean;
 }
 
 export interface TrackTableProps {
@@ -36,6 +37,7 @@ export interface TrackTableProps {
   onPlayIndex?: (index: number) => void;
   onToggleTrackPlayback?: (index: number) => void;
   onRevealTrack?: (track: Track) => void;
+  onGetInfo?: (viewId: string, indexes: number[]) => void;
   onTrackChecked?: (track: Track, checked: boolean) => void;
   onRemoveTracks?: (viewId: string, indexes: number[], trash: boolean) => void;
   playlistView?: boolean;
@@ -139,6 +141,16 @@ function TrackCell(props: {
                 <Icon name="speaker" />
               </Show>
             </span>
+            <Show when={row()?.missing}>
+              <span
+                class="missing-track-mark"
+                role="img"
+                aria-label="Original file missing"
+                title="Original file missing"
+              >
+                !
+              </span>
+            </Show>
             <span>{row()?.name ?? "…"}</span>
           </button>
         </td>
@@ -206,6 +218,7 @@ export function VirtualTable(props: TrackTableProps) {
     y: number;
     kind: "columns" | "track";
     track?: Track;
+    indexes?: number[];
     source: HTMLElement;
   }>();
   const [removal, setRemoval] = createSignal<{ viewId: string; indexes: number[] }>();
@@ -307,9 +320,11 @@ export function VirtualTable(props: TrackTableProps) {
     }
     const index = rowAt(target) ?? (target === table ? cursor() : -1);
     const row = track(index);
-    if (row && props.onRevealTrack && table) {
-      if (props.playlistView && !selected().has(index)) select(index, false, false);
-      setMenu({ kind: "track", x, y, track: row, source: table });
+    if (row && (props.onRevealTrack || props.onGetInfo) && table) {
+      const inSelection = selected().has(index);
+      const indexes = inSelection ? Array.from(selected()).sort((a, b) => a - b) : [index];
+      if (!inSelection && (props.playlistView || props.onGetInfo)) select(index, false, false);
+      setMenu({ kind: "track", x, y, track: row, indexes, source: table });
       return true;
     }
     return false;
@@ -329,6 +344,17 @@ export function VirtualTable(props: TrackTableProps) {
     const row = value.track;
     if (!row) return [];
     return [
+      ...(props.onGetInfo && props.trackViewId && value.indexes
+        ? [
+            {
+              label: "Get Info…",
+              action: () => {
+                const id = props.trackViewId;
+                if (id && value.indexes) props.onGetInfo?.(id, value.indexes);
+              },
+            },
+          ]
+        : []),
       { label: "Show in File Manager", action: () => props.onRevealTrack?.(row) },
       {
         label: "Include in sync",

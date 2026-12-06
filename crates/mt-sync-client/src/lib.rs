@@ -351,6 +351,21 @@ impl SyncClient {
         parse_artwork_frames(&bytes)
     }
 
+    /// Fetch new thumbnail pairs for retained tracks, without downloading audio.
+    pub async fn artwork_by_id(
+        &self,
+        session: &str,
+        ids: &[String],
+    ) -> Result<Vec<(String, u8, Vec<u8>)>> {
+        let response = self
+            .http
+            .post(format!("{}/v1/sync/{session}/artwork", self.base))
+            .json(ids)
+            .send()
+            .await?;
+        parse_artwork_frames(&Self::check(response).await?.bytes().await?)
+    }
+
     /// `POST /v1/sync/{session}/progress`.
     ///
     /// # Errors

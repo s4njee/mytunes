@@ -16,8 +16,8 @@ use serde_json::{Map, Value};
 use uuid::Uuid;
 
 use crate::music::{
-    DeviceMusic, MusicChoice, MusicChoices, MusicEstimate, MusicMode, MusicSettings,
-    StorageSnapshot, estimate,
+    DeviceMusic, ManualMusicEdit, ManualTrack, MusicChoice, MusicChoices, MusicEstimate, MusicMode,
+    MusicSettings, StorageSnapshot, estimate,
 };
 
 const GROUP_ARTIST: &str = "CASE WHEN compilation THEN 'Various Artists'
@@ -41,6 +41,9 @@ pub enum StoreError {
     /// Smart playlist membership could not be evaluated for this sync.
     #[error("smart playlists: {0}")]
     Playlist(#[from] mt_db::playlists::PlaylistError),
+    /// Only manually managed phones accept explicit track edits.
+    #[error("Switch this phone to Manually manage music before editing its songs.")]
+    NotManual,
 }
 
 type Result<T> = std::result::Result<T, StoreError>;
@@ -77,6 +80,8 @@ pub struct SyncLibrary {
     pub tracks: Vec<LibraryRow>,
     /// Playlists to publish once the transfer completes. None is manual mode.
     pub playlists: Option<Vec<WirePlaylist>>,
+    /// Restrict manual removals to songs this desktop actually delivered.
+    pub manual_managed: Option<HashSet<TrackKey>>,
 }
 
 /// Result of looking up a file to serve.
@@ -134,6 +139,8 @@ const TRACK_METADATA_COLUMNS: &[&str] = &[
     "replaygain_track_db",
     "replaygain_album_db",
     "artwork_id",
+    "remember_position",
+    "skip_when_shuffling",
 ];
 
 impl DesktopStore {
@@ -257,13 +264,27 @@ impl DesktopStore {
         if settings.mode != MusicMode::Manual {
             mt_db::playlists::refresh_live_sources(&read)?;
         }
-        let tracks = library_for_music(&read, &settings)?;
+        let tracks = library_for_music(&read, device, &settings)?;
         let playlists = playlist_manifest(&read, &settings)?;
+        let manual_managed = if settings.mode == MusicMode::Manual {
+            let ids = read
+                .prepare_cached("SELECT track_id FROM device_tracks WHERE device_id = ?1")?
+                .query_map([device.to_string()], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Some(
+                ids.iter()
+                    .filter_map(|id| Uuid::parse_str(id).ok().map(|id| *id.as_bytes()))
+                    .collect(),
+            )
+        } else {
+            None
+        };
         read.commit()?;
         Ok(SyncLibrary {
             settings,
             tracks,
             playlists,
+            manual_managed,
         })
     }
 
@@ -329,12 +350,28 @@ impl DesktopStore {
             .map_err(|_| StoreError::MusicSettings)?;
         let json = serde_json::to_string(&settings).map_err(|_| StoreError::MusicSettings)?;
         let mut db = self.db();
-        let tx = db.transaction()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let previous = read_music(&tx, device)?.mode;
         if tx.execute(
             "UPDATE devices SET sync_mode = ?2, sync_selection = ?3, reserve_free_bytes = ?4 WHERE id = ?1",
             params![device.to_string(), settings.mode.key(), json, reserve],
         )? != 1 {
             return Err(StoreError::DeviceMissing);
+        }
+        if previous != settings.mode
+            && (previous == MusicMode::Manual || settings.mode == MusicMode::Manual)
+        {
+            tx.execute(
+                "DELETE FROM device_manual_tracks WHERE device_id = ?1",
+                [device.to_string()],
+            )?;
+            if settings.mode == MusicMode::Manual {
+                tx.execute(
+                    "INSERT INTO device_manual_tracks (device_id, track_id)
+                    SELECT device_id, track_id FROM device_tracks WHERE device_id = ?1",
+                    [device.to_string()],
+                )?;
+            }
         }
         if settings.mode == MusicMode::Selected && !settings.playlists.is_empty() {
             mt_db::playlists::refresh_live_sources(&tx)?;
@@ -342,6 +379,47 @@ impl DesktopStore {
         let estimate = music_estimate(&tx, device, &settings)?;
         tx.commit()?;
         Ok(estimate)
+    }
+
+    /// Read the requested manual list, including songs waiting for sync.
+    pub fn manual_tracks(&self, device: Uuid) -> Result<Vec<ManualTrack>> {
+        manual_tracks(&self.db(), device)
+    }
+
+    /// Change the requested list without touching the phone or desktop files.
+    pub fn edit_manual_tracks(
+        &self,
+        device: Uuid,
+        edit: ManualMusicEdit,
+    ) -> Result<Vec<ManualTrack>> {
+        let mut db = self.db();
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if read_music(&tx, device)?.mode != MusicMode::Manual {
+            return Err(StoreError::NotManual);
+        }
+        let id = device.to_string();
+        match edit {
+            ManualMusicEdit::AddTracks { ids } => {
+                let encoded = serde_json::to_string(&ids).map_err(|_| StoreError::MusicSettings)?;
+                tx.execute("INSERT OR IGNORE INTO device_manual_tracks (device_id, track_id)
+                   SELECT ?1, tracks.id FROM tracks JOIN json_each(?2) chosen ON tracks.id = chosen.value", params![id, encoded])?;
+            }
+            ManualMusicEdit::AddPlaylist { id: playlist } => {
+                mt_db::playlists::refresh_live_sources(&tx)?;
+                tx.execute(
+                    "INSERT OR IGNORE INTO device_manual_tracks (device_id, track_id)
+                   SELECT DISTINCT ?1, track_id FROM playlist_items WHERE playlist_id = ?2",
+                    params![id, playlist],
+                )?;
+            }
+            ManualMusicEdit::RemoveTracks { ids } => {
+                let encoded = serde_json::to_string(&ids).map_err(|_| StoreError::MusicSettings)?;
+                tx.execute("DELETE FROM device_manual_tracks WHERE device_id = ?1 AND track_id IN (SELECT value FROM json_each(?2))", params![id, encoded])?;
+            }
+        }
+        let rows = manual_tracks(&tx, device)?;
+        tx.commit()?;
+        Ok(rows)
     }
 
     /// Resolves a file by track id and revision. Ids come from the request, so
@@ -837,7 +915,7 @@ fn music_estimate(
     if capacity <= 0 {
         return Ok(None);
     }
-    let rows = library_for_music(db, settings)?;
+    let rows = library_for_music(db, device, settings)?;
     let available = rows.into_iter().map(|row| row.track).collect::<Vec<_>>();
     let stored = db
         .prepare("SELECT track_id, file_rev FROM device_tracks WHERE device_id = ?1")?
@@ -887,7 +965,21 @@ fn music_estimate(
     )))
 }
 
-fn library_for_music(db: &Connection, settings: &MusicSettings) -> Result<Vec<LibraryRow>> {
+fn manual_tracks(db: &Connection, device: Uuid) -> Result<Vec<ManualTrack>> {
+    Ok(db.prepare_cached("SELECT t.id, t.title, t.artist, t.album,
+                  coalesce(sent.file_rev = t.file_rev, 0), t.missing
+           FROM device_manual_tracks requested JOIN tracks t ON t.id = requested.track_id
+           LEFT JOIN device_tracks sent ON sent.device_id = requested.device_id AND sent.track_id = t.id
+           WHERE requested.device_id = ?1 ORDER BY t.title COLLATE mytunes_unicode_v1, t.id")?
+        .query_map([device.to_string()], |row| Ok(ManualTrack {id: row.get(0)?, title: row.get(1)?, artist: row.get(2)?, album: row.get(3)?, installed: row.get(4)?, missing: row.get(5)?}))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+fn library_for_music(
+    db: &Connection,
+    device: Uuid,
+    settings: &MusicSettings,
+) -> Result<Vec<LibraryRow>> {
     let playlist_ids =
         serde_json::to_string(&settings.playlists).map_err(|_| StoreError::MusicSettings)?;
     let members: HashSet<String> =
@@ -899,6 +991,10 @@ fn library_for_music(db: &Connection, settings: &MusicSettings) -> Result<Vec<Li
             query
                 .query_map([playlist_ids], |row| row.get(0))?
                 .collect::<std::result::Result<_, _>>()?
+        } else if settings.mode == MusicMode::Manual {
+            db.prepare_cached("SELECT track_id FROM device_manual_tracks WHERE device_id = ?1")?
+                .query_map([device.to_string()], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?
         } else {
             HashSet::new()
         };
@@ -974,7 +1070,7 @@ fn library_for_music(db: &Connection, settings: &MusicSettings) -> Result<Vec<Li
             .as_deref()
             .filter(|name| !name.trim().is_empty())
             .map(|album| album_key(&artist, album, year, compilation));
-        let selected = (!settings.only_checked || checked)
+        let selected = (settings.mode == MusicMode::Manual || !settings.only_checked || checked)
             && match settings.mode {
                 MusicMode::All => true,
                 MusicMode::Selected => {
@@ -985,7 +1081,7 @@ fn library_for_music(db: &Connection, settings: &MusicSettings) -> Result<Vec<Li
                         || album_id.as_deref().is_some_and(|id| albums.contains(id))
                         || genre.as_deref().is_some_and(|genre| genres.contains(genre))
                 }
-                MusicMode::Manual => false,
+                MusicMode::Manual => members.contains(&id),
             };
         let album_key = album_id.unwrap_or_else(|| format!("single:{id}"));
         let extension = Path::new(&path)

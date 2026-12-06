@@ -662,17 +662,22 @@ _Run checklist and evidence: [M4 physical Wi-Fi exit run](docs/measurements/m4-w
   - AC1: Ctrl/⌘+I opens a sheet with Summary (codec, size, bitrate, sample rate, path, date added, plays) / Info (editable tags) / Artwork (add, replace, remove) / Options (rating, Sound Check gain readout, "Remember position", "Skip when shuffling").
   - AC2: Multi-select edit shows "Mixed" for differing fields and only writes changed fields.
   - AC3: Saving writes to files (E3.S4) and the DB. Synced devices get the updated metadata at next sync without a file re-send 🧪 (assert no `/files` request).
+  - _Progress 2026-12-06: Ctrl/⌘+I and the track menu open Summary, Info, Artwork, and Options. Multi-edit shows Mixed and only submits changed fields. The playback switches sync as metadata and the resume bookmark stays local to each player. Native file tests preserved the song ID and revision. The TLS integration test verified two metadata-only syncs after a real tag write, including updated artwork and playback switches, with no additional `/files` requests. Hosted verification remains open._
 - [ ] **E11.S4 Manually manage music.** As a power user, I want to drag songs onto my phone so that I control exactly what's there.
   - AC1: Device option "Manually manage music": the device page lists its tracks, and dragging tracks or playlists onto the device row queues them. Delete removes them from the device.
   - AC2: Switching back to automatic warns that manual changes will be replaced.
+  - _Progress 2026-12-06: The manual list starts with the songs already transferred. Dropping songs or a playlist on a phone queues its tracks once, and Delete queues removal. Switching back to automatic requires confirmation. Frontend tests cover Delete and the warning. A TLS test verified mode changes, adds and removals, and a playlist with repeated entries. Hosted verification remains open._
 - [ ] **E11.S5 Organize library.** As a user, I want MyTunes to keep my files tidy so that my folder structure is clean.
   - AC1: Preference "Keep MyTunes Media folder organized": moves files into `<Album Artist>/<Album>/<disc-track> <Title>.<ext>`, sanitized for all OSes, after tag edits and on import-with-copy 🧪.
   - AC2: Moves update `file_path` atomically and never bump `file_rev`.
+  - _Progress 2026-12-06: The Library preference applies portable artist/album names to copy-on-import and later tag edits. Paths do not overwrite another file. The file and SQLite tests verify that the original stays intact, the managed copy moves, its file revision stays the same, and reimporting the source does not create another copy. Hosted verification remains open._
 - [ ] **E11.S6 Missing-file handling.** As a user, I want to recover files I've moved so that my library stays intact.
   - AC1: Tracks with `missing=1` show a "!" in the table. Play attempts show "The song could not be used because the original file could not be found. Locate?" Locate updates the path and offers to search the same folder for other missing files.
+  - _Progress 2026-12-06: The table marks unavailable originals and attempting playback offers Locate. Recovery checks the original fingerprint, updates the existing row, and can search the located folder for unambiguous matches. Native tests moved and renamed two files, rejected an incorrect match, and checked both repaired paths and unchanged revisions. Hosted verification remains open._
 - [ ] **E11.S7 Artwork polish.** As a user, I want to set album art in bulk so that albums look complete.
   - AC1: Drag an image onto the artwork well (status bar art toggle) for selected tracks or an album. Art is stored per E3.S3, and devices receive the new thumbs at next sync.
   - AC2: The album view (View ▸ as Albums) shows a virtualized grid of covers, matching the iPod Albums grid feel.
+  - _Progress 2026-12-06: The artwork well accepts a native image drop for selected songs or an album. The Albums view groups exact releases and renders only nearby cover rows. Its widget test verifies scrolling unmounts offscreen covers. TLS verification confirmed both new thumbnail sizes arrive for retained audio without another file request. Hosted cross-engine verification remains open._
 
 ---
 

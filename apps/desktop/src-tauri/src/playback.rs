@@ -207,6 +207,7 @@ fn relay_events(app: &AppHandle, updates: std::sync::mpsc::Receiver<PlayerEvent>
     let mut pending: VecDeque<(TrackId, PlaybackChange)> = VecDeque::new();
     let mut track = None;
     let mut duration = None;
+    let mut checkpoint = (None, 0u64);
     for event in updates {
         publish_event(app, event.clone());
         if track != event.track_id {
@@ -217,6 +218,16 @@ fn relay_events(app: &AppHandle, updates: std::sync::mpsc::Receiver<PlayerEvent>
                 .and_then(|row| u64::try_from(row.duration_ms?).ok());
         }
         if let Some(id) = &event.track_id {
+            let ms = if event.ended { 0 } else { event.position_ms };
+            if (event.ended
+                || event.skipped
+                || event.state == mt_audio::PlayerState::Paused
+                || checkpoint.0.as_ref() != Some(id)
+                || checkpoint.1.abs_diff(ms) >= 10_000)
+                && library.save_track_position(id, ms).is_ok()
+            {
+                checkpoint = (Some(id.clone()), ms);
+            }
             let change = accounting.observe(&event, duration);
             if change.play || change.skip {
                 pending.push_back((id.clone(), change));
@@ -255,7 +266,20 @@ pub async fn play_view(
 ) -> Result<(), AppError> {
     let library = library.inner().clone();
     async_runtime::spawn_blocking(move || {
-        let (queue, start) = library.playback_queue(&view_id, index)?;
+        let (queue, start) = library
+            .playback_queue(&view_id, index)
+            .inspect_err(|error| {
+                if let AppError::MissingTrack {
+                    revision: Some(revision),
+                    ..
+                } = error
+                {
+                    let _ = LibraryChanged {
+                        revision: *revision,
+                    }
+                    .emit(&app);
+                }
+            })?;
         app.state::<DesktopPlayer>().play_queue(&app, queue, start)
     })
     .await

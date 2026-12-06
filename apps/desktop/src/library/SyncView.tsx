@@ -10,6 +10,7 @@ export interface SyncViewProps {
   progress?: SyncProgress_Deserialize;
   controls?: boolean;
   online?: boolean;
+  manualRevision?: number;
 }
 
 /** A copying sync that hasn't moved for this long has lost its phone. */
@@ -109,6 +110,7 @@ export function SyncView(props: SyncViewProps) {
             capacity={props.device.capacity_bytes}
             online={props.online ?? false}
             running={running()}
+            manualRevision={`${props.manualRevision ?? 0}:${props.device.last_sync_at ?? 0}`}
           />
         </Show>
       </div>

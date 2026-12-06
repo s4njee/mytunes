@@ -16,6 +16,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { checkM5Library } from "./m5-library.mjs";
 import { checkPlaylistViews } from "./playlist-views.mjs";
 import { checkSyncViews } from "./sync-views.mjs";
 
@@ -264,6 +265,7 @@ try {
   console.log(`library status: ${message}`);
   await checkPlaylistViews({ sessionPath: s, wd, find, settings: saved });
   await checkSyncViews({ dbPath, sessionPath: s, wd, find, settings: saved });
+  await checkM5Library({ dbPath, sessionPath: s, wd, find, settings: saved });
   console.log(
     "Typed IPC, player subscription, restored layout and remote content protection passed",
   );

@@ -179,8 +179,14 @@ fn log_playback(mut db: Connection, updates: Receiver<PlayerEvent>) {
     let mut pending = VecDeque::new();
     let mut previous = None;
     let mut duration = None;
+    let mut checkpoint = (None, 0u64);
     for event in updates {
         if let Some(id) = &event.track_id {
+            let ms = if event.ended { 0 } else { event.position_ms };
+            if (event.ended || event.skipped || event.state == PlayerState::Paused || checkpoint.0.as_ref() != Some(id) || checkpoint.1.abs_diff(ms) >= 10_000)
+                && let Ok(position) = i64::try_from(ms)
+                && db.execute("UPDATE tracks SET resume_position_ms = ?2 WHERE id = ?1 AND remember_position = 1 AND resume_position_ms <> ?2", (&id.0, position)).is_ok()
+            { checkpoint = (Some(id.clone()), ms); }
             let marker = (event.pass, id.clone());
             if previous.as_ref() != Some(&marker) {
                 match db
@@ -365,7 +371,9 @@ impl DeviceLibrary {
         let db = self.connection()?;
         let mut query = db.prepare_cached(&format!(
             "SELECT t.id, t.rel_path,
-                    CASE WHEN trim(t.album) <> '' THEN json_array(t.album, {ALBUM_ARTIST}, t.year, t.compilation) END
+                    CASE WHEN trim(t.album) <> '' THEN json_array(t.album, {ALBUM_ARTIST}, t.year, t.compilation) END,
+                    t.skip_when_shuffling,
+                    CASE WHEN t.remember_position AND (t.duration_ms IS NULL OR t.resume_position_ms < t.duration_ms) THEN t.resume_position_ms END
              FROM json_each(?1) selected JOIN tracks t ON t.id = selected.value ORDER BY selected.key"
         ))?;
         let items = query
@@ -374,6 +382,10 @@ impl DeviceLibrary {
                     id: TrackId(row.get(0)?),
                     path: self.root.join(row.get::<_, String>(1)?),
                     album: row.get(2)?,
+                    skip_when_shuffling: row.get(3)?,
+                    resume_position_ms: row
+                        .get::<_, Option<i64>>(4)?
+                        .and_then(|ms| u64::try_from(ms).ok()),
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -509,6 +521,7 @@ mod tests {
             &mt_db::ManagedMedia {
                 folder: &desktop.path().join("media"),
                 copy_files: false,
+                organize: false,
             },
             |_| {},
         )?;

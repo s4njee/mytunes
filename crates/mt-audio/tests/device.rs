@@ -89,6 +89,8 @@ fn shared_player_emits_track_boundaries_through_cpal() {
             id: TrackId(id.into()),
             path: fixtures.join(format!("gapless_{id}.flac")),
             album: Some("Gapless".into()),
+            skip_when_shuffling: false,
+            resume_position_ms: None,
         })
         .collect();
     player.load_queue(pair, 0).unwrap();

@@ -67,7 +67,13 @@ const TRACK_COLUMNS: &[&str] = &[
     "replaygain_track_db",
     "replaygain_album_db",
     "artwork_id",
+    "remember_position",
+    "skip_when_shuffling",
 ];
+
+fn playback_flag(column: &str) -> bool {
+    matches!(column, "remember_position" | "skip_when_shuffling")
+}
 
 type Result<T> = std::result::Result<T, SyncError>;
 
@@ -269,6 +275,10 @@ fn update_metadata(tx: &rusqlite::Transaction<'_>, row: &Value) -> Result<()> {
                 let slot = i + 2;
                 if *c == "artwork_id" {
                     format!("artwork_id = CASE WHEN ?{slot} IS NULL OR EXISTS(SELECT 1 FROM artwork WHERE id = ?{slot}) THEN ?{slot} ELSE artwork_id END")
+                } else if *c == "remember_position" {
+                    format!("remember_position = coalesce(?{slot}, remember_position), resume_position_ms = CASE WHEN ?{slot} = 0 THEN 0 ELSE resume_position_ms END")
+                } else if playback_flag(c) {
+                    format!("{c} = coalesce(?{slot}, {c})")
                 } else {
                     format!("{c} = ?{slot}")
                 }
@@ -349,7 +359,9 @@ fn install_batch(tx: &rusqlite::Transaction<'_>, batch: &WireBatch) -> Result<()
     let updates = TRACK_COLUMNS
         .iter()
         .filter(|&&col| col != "id")
-        .map(|col| format!("{col} = excluded.{col}"))
+        .map(|col| if *col == "remember_position" {
+            "remember_position = excluded.remember_position, resume_position_ms = CASE WHEN excluded.remember_position = 0 THEN 0 ELSE tracks.resume_position_ms END".into()
+        } else { format!("{col} = excluded.{col}") })
         .collect::<Vec<_>>()
         .join(", ");
     let insert = format!(
@@ -370,6 +382,14 @@ fn install_batch(tx: &rusqlite::Transaction<'_>, batch: &WireBatch) -> Result<()
             staged.ok_or_else(|| SyncError::Malformed(format!("no metadata for track {id}")))?;
         let mut row: Value =
             serde_json::from_str(&staged).map_err(|e| SyncError::Malformed(e.to_string()))?;
+        let old_flags: Option<(i64, i64)> = tx
+            .query_row(
+                "SELECT remember_position, skip_when_shuffling FROM tracks WHERE id = ?1",
+                [&id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(db_error)?;
         if let Some(object) = row.as_object_mut() {
             // The file just verified is the source of truth for these.
             object.insert("rel_path".into(), Value::String(file.rel_path.clone()));
@@ -391,7 +411,21 @@ fn install_batch(tx: &rusqlite::Transaction<'_>, batch: &WireBatch) -> Result<()
         }
         let values: Vec<rusqlite::types::Value> = TRACK_COLUMNS
             .iter()
-            .map(|c| sql_value(row.get(*c)))
+            .map(|c| {
+                if playback_flag(c) && row.get(*c).is_none_or(serde_json::Value::is_null) {
+                    old_flags
+                        .map_or(0, |(remember, skip)| {
+                            if *c == "remember_position" {
+                                remember
+                            } else {
+                                skip
+                            }
+                        })
+                        .into()
+                } else {
+                    sql_value(row.get(*c))
+                }
+            })
             .collect();
         tx.execute(&insert, rusqlite::params_from_iter(values))
             .map_err(db_error)?;
@@ -776,6 +810,33 @@ pub async fn sync_device(
         .await?;
         summary.downloaded_bytes = report.downloaded_bytes;
         check(&cancel)?;
+
+        if plan.artwork_by_id {
+            let referenced = rows
+                .iter()
+                .filter_map(|row| row.get("artwork_id").and_then(Value::as_str))
+                .collect::<HashSet<_>>();
+            let missing = {
+                let mut present = db
+                    .prepare_cached("SELECT 1 FROM artwork WHERE id = ?1")
+                    .map_err(db_error)?;
+                let mut missing = Vec::new();
+                for id in referenced {
+                    if !present.exists([id]).map_err(db_error)? {
+                        missing.push(id.to_owned());
+                    }
+                }
+                missing.sort_unstable();
+                missing
+            };
+            for ids in missing.chunks(32) {
+                check(&cancel)?;
+                let frames = client.artwork_by_id(&sid, ids).await?;
+                let tx = db.transaction().map_err(db_error)?;
+                install_artwork(&tx, &frames)?;
+                tx.commit().map_err(db_error)?;
+            }
+        }
 
         commit_library(&mut db, root, &plan, &rows, &deferred, playlists.as_deref())?;
         crash_checkpoint("library-committed");

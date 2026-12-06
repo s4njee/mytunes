@@ -24,6 +24,10 @@ pub struct QueueItem {
     pub path: PathBuf,
     /// Shared album identity for album shuffle, if known.
     pub album: Option<String>,
+    /// Omit this song from shuffled orders unless explicitly selected.
+    pub skip_when_shuffling: bool,
+    /// A saved start position, or no bookmark for an ordinary song.
+    pub resume_position_ms: Option<u64>,
 }
 
 /// Queue ordering mode.
@@ -331,6 +335,7 @@ struct Marker {
 struct Source {
     queue: AudioQueue,
     items: Vec<usize>,
+    positions: Vec<u64>,
     current_block: Option<usize>,
     done: bool,
     drain_until: Option<Instant>,
@@ -354,7 +359,7 @@ struct Transport<T> {
     repeat: RepeatMode,
     samples: Vec<f32>,
     sample_offset: usize,
-    next_marker: Option<usize>,
+    next_marker: Option<(usize, u64)>,
     subscribers: Vec<Sender<PlayerEvent>>,
     next_position: Instant,
     last_delivery: (u64, Instant),
@@ -406,6 +411,7 @@ impl<T: PlaybackOutput> Transport<T> {
             };
             match requests.recv_timeout(interval) {
                 Ok((Command::Shutdown, ack)) => {
+                    self.pause();
                     let _ = ack.send(Ok(()));
                     break;
                 }
@@ -501,9 +507,10 @@ impl<T: PlaybackOutput> Transport<T> {
             return Err(PlayerError::InvalidIndex);
         }
         let order = PlayOrder::new(items, self.shuffle, index);
-        let source = self.prepare(&order, index, 0)?;
+        let position = order.items[index].resume_position_ms.unwrap_or(0);
+        let source = self.prepare(&order, index, position)?;
         self.emit_skip();
-        self.install(source, index, 0, PlayerState::Paused, false)?;
+        self.install(source, index, position, PlayerState::Paused, false)?;
         self.order = order;
         self.emit(false, None);
         Ok(())
@@ -550,7 +557,12 @@ impl<T: PlaybackOutput> Transport<T> {
             return self.move_to(item, 0, true);
         }
         let target = self.order.neighbor(item, next).ok_or(PlayerError::Empty)?;
-        self.move_to(target, 0, false)
+        let position = if target == item {
+            0
+        } else {
+            self.order.items[target].resume_position_ms.unwrap_or(0)
+        };
+        self.move_to(target, position, false)
     }
 
     fn effects(&mut self, settings: DspSettings) -> Result<(), PlayerError> {
@@ -778,11 +790,11 @@ impl<T: PlaybackOutput> Transport<T> {
                 if frames == 0 {
                     break;
                 }
-                if let Some(item) = self.next_marker.take() {
+                if let Some((item, position_ms)) = self.next_marker.take() {
                     self.markers.push_back(Marker {
                         item,
                         frame: self.submitted,
-                        position_ms: 0,
+                        position_ms,
                     });
                 }
                 self.submitted += frames as u64;
@@ -800,7 +812,7 @@ impl<T: PlaybackOutput> Transport<T> {
                     let item = source.items[block.track_index];
                     if source.current_block != Some(block.track_index) {
                         if source.current_block.is_some() || block.track_index != 0 {
-                            self.next_marker = Some(item);
+                            self.next_marker = Some((item, source.positions[block.track_index]));
                         }
                         source.current_block = Some(block.track_index);
                     }
@@ -822,7 +834,7 @@ impl<T: PlaybackOutput> Transport<T> {
                     };
                     let mut new = self.prepare(&self.order, item, 0)?;
                     // This source starts at a repeat boundary, including a repeat of the same ID.
-                    self.next_marker = Some(item);
+                    self.next_marker = Some((item, 0));
                     new.current_block = None;
                     self.source = Some(new);
                 }
@@ -844,6 +856,11 @@ impl<T: PlaybackOutput> Transport<T> {
             if let Some(marker) = self.markers.pop_front() {
                 self.position_at(marker.frame);
                 self.emit(true, None);
+                if let Some(previous) = self.current
+                    && let Some(bookmark) = &mut self.order.items[previous.item].resume_position_ms
+                {
+                    *bookmark = 0;
+                }
                 self.current = Some(marker);
                 self.heard_before_seek_ms = 0;
                 self.pass = self.pass.saturating_add(1);
@@ -904,6 +921,11 @@ impl<T: PlaybackOutput> Transport<T> {
             let mut event = self.event(false, None);
             event.skipped = true;
             self.publish(event);
+            if let Some(current) = self.current
+                && let Some(bookmark) = &mut self.order.items[current.item].resume_position_ms
+            {
+                *bookmark = self.position_ms;
+            }
         }
     }
 
@@ -922,13 +944,25 @@ fn prepare(
     spec: crate::AudioSpec,
 ) -> Result<Source, PlayerError> {
     let items = order.from(item, repeat).ok_or(PlayerError::InvalidIndex)?;
-    let paths: Vec<_> = items
+    let tracks: Vec<_> = items
         .iter()
-        .map(|&index| order.items[index].path.clone())
+        .enumerate()
+        .map(|(position, &index)| {
+            let track = &order.items[index];
+            (
+                track.path.clone(),
+                if position == 0 {
+                    position_ms
+                } else {
+                    track.resume_position_ms.unwrap_or(0)
+                },
+            )
+        })
         .collect();
     Ok(Source {
-        queue: AudioQueue::open(&paths, spec, position_ms, gapless)?,
+        queue: AudioQueue::open_positions(&tracks, spec, gapless)?,
         items,
+        positions: tracks.iter().map(|(_, ms)| *ms).collect(),
         current_block: None,
         done: false,
         drain_until: None,
@@ -1026,9 +1060,32 @@ mod tests {
                     id: TrackId(id.into()),
                     path,
                     album: Some("album".into()),
+                    skip_when_shuffling: false,
+                    resume_position_ms: None,
                 }
             })
             .to_vec()
+    }
+
+    #[test]
+    fn a_new_track_starts_at_its_own_bookmark() {
+        let directory = tempfile::tempdir().expect("create playback fixture directory");
+        let mut transport = Transport::new(TestOutput::default()).expect("open test player");
+        let mut queue = tracks(directory.path(), 480_000);
+        queue[0].resume_position_ms = Some(2400);
+        queue[1].resume_position_ms = Some(3600);
+        transport
+            .command(Command::Load(queue, 0))
+            .expect("load bookmarked song");
+        assert_eq!(transport.event(false, None).position_ms, 2400);
+        transport
+            .command(Command::Next)
+            .expect("select next bookmarked song");
+        assert_eq!(transport.event(false, None).position_ms, 3600);
+        transport
+            .command(Command::Seek(0))
+            .expect("explicit rewind overrides bookmark");
+        assert_eq!(transport.event(false, None).position_ms, 0);
     }
 
     #[test]

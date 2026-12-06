@@ -110,6 +110,10 @@ Body: `{"events":[{"event_id":"<uuid>","ts":<ms>,"kind":"play|skip|rating|otg","
 ### 3.6 `GET /v1/sync/{session}/metadata?page=N`
 zstd NDJSON, 5,000 rows per page. Each row is a full device `tracks` row (§E2.S3 schema) for every track that will exist on the phone after the plan. Playlists follow as `{"playlist":…}` rows on the last page. Metadata-only changes (tag edits; no `file_rev` change) travel this way, with no file transfer.
 
+`remember_position` and `skip_when_shuffling` are optional integer flags (`0` or `1`). Older clients ignore them. Older servers may omit them, in which case a new track uses `0` and an existing track keeps its current flag. The resume bookmark is local to a player and never transferred. Switching off `remember_position` clears the local bookmark.
+
+If the plan includes `artwork_by_id: true`, the phone can `POST /v1/sync/{session}/artwork` with a JSON array of up to 32 missing artwork IDs from the plan. It receives the same framed thumbnail pairs as the batch artwork endpoint, without requesting any audio. The desktop rejects IDs outside that session’s active plan. Clients that do not know this capability keep using batch artwork.
+
 ### 3.7 `GET /v1/files/{track_id}/{file_rev}`
 Requires an active session for the requesting phone. New clients send the
 session ID in `X-MyTunes-Sync-Session` so a file response from an old run cannot

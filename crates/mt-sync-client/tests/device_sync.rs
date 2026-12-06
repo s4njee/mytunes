@@ -950,3 +950,183 @@ async fn a_selected_live_smart_playlist_sends_its_newly_matching_tracks() {
     assert_eq!(assert_consistent(&phone.db), 2);
     server.stop().await;
 }
+
+#[tokio::test]
+async fn desktop_tag_edit_updates_phone_metadata_without_a_file_request() {
+    use mt_meta::tag_write::{TagEdit, TagEdits};
+    use mt_types::TrackId;
+
+    let desk = desktop();
+    let path = desk.media.join("Original.wav");
+    std::fs::write(&path, include_bytes!("../../../fixtures/audio/smoke.wav"))
+        .expect("WAV fixture");
+    let mut db = mt_db::open_desktop(&desk.db).expect("desktop library");
+    mt_db::scan_library_folder(&mut db, &desk.media, |_| {}).expect("import a real WAV");
+    let id: String = db
+        .query_row("SELECT id FROM tracks", [], |row| row.get(0))
+        .expect("imported song");
+    let (server, phone) = pair(&desk).await;
+    let root = library_root(&phone.db);
+    let cancel = Arc::new(AtomicBool::new(false));
+    sync_device(
+        &phone.client,
+        &phone.db,
+        &root,
+        &phone.session,
+        cancel.clone(),
+        |_| {},
+    )
+    .await
+    .expect("initial audio sync");
+    let requests = server.file_request_count();
+    assert!(requests >= 1);
+
+    let before = std::fs::read(&path).expect("original container");
+    let mut artwork = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::new_rgb8(8, 8)
+        .write_to(&mut artwork, image::ImageFormat::Png)
+        .expect("generate cover");
+    mt_db::edit_track_info(
+        &mut db,
+        &TrackId(id.clone()),
+        &TagEdits {
+            title: TagEdit::Set("Renamed on the desktop".into()),
+            artist: TagEdit::Set("Updated artist".into()),
+            front_cover: TagEdit::Set(artwork.into_inner()),
+            ..Default::default()
+        },
+        mt_db::TrackOptionEdits {
+            remember_position: Some(true),
+            skip_when_shuffling: Some(true),
+        },
+    )
+    .expect("change the embedded tags and desktop library");
+    assert_ne!(std::fs::read(&path).expect("new tags in file"), before);
+
+    for _ in 0..2 {
+        let outcome = sync_device(
+            &phone.client,
+            &phone.db,
+            &root,
+            &phone.session,
+            cancel.clone(),
+            |_| {},
+        )
+        .await
+        .expect("metadata-only sync");
+        assert_eq!(server.file_request_count(), requests);
+        assert_eq!(outcome.downloaded_bytes, 0);
+        let device = mt_db::open_device(&phone.db).expect("phone library");
+        let (title, artist, revision): (String, String, i64) = device
+            .query_row(
+                "SELECT title, artist, file_rev FROM tracks WHERE id = ?1",
+                [&id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("updated metadata");
+        assert_eq!(
+            (title.as_str(), artist.as_str(), revision),
+            ("Renamed on the desktop", "Updated artist", 1)
+        );
+        let (remember, skip, small, large): (bool, bool, Vec<u8>, Vec<u8>) = device.query_row(
+            "SELECT remember_position, skip_when_shuffling, thumb_300, thumb_600 FROM tracks JOIN artwork ON artwork.id = tracks.artwork_id WHERE tracks.id = ?1",
+            [&id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        ).expect("metadata-only thumbnails and options");
+        assert!(remember && skip);
+        assert!(small.starts_with(&[0xff, 0xd8]) && large.starts_with(&[0xff, 0xd8]));
+    }
+    assert_eq!(assert_consistent(&phone.db), 1);
+    server.stop().await;
+}
+
+#[tokio::test]
+async fn manual_mode_adds_and_removes_only_queued_songs() {
+    use mt_sync_server::music::{ManualMusicEdit, MusicMode, MusicSettings};
+    use mt_sync_server::store::DesktopStore;
+
+    let desk = desktop();
+    let (alpha, _) = add_track(&desk, 19, "Alpha", 1, false);
+    let (beta, _) = add_track(&desk, 21, "Beta", 1, false);
+    let db = mt_db::open_desktop(&desk.db).expect("desktop library");
+    db.execute(
+        "INSERT INTO playlists (id, name, kind) VALUES ('beta', 'Beta', 'manual')",
+        [],
+    )
+    .expect("playlist");
+    db.execute("INSERT INTO playlist_items (playlist_id, position, track_id) VALUES ('beta', 0, ?1), ('beta', 1, ?1)", [beta.to_string()]).expect("repeat a song");
+    let (server, phone) = pair(&desk).await;
+    let store = DesktopStore::open(&desk.db).expect("connect desktop store");
+    let device = phone.session.device_id;
+    let root = library_root(&phone.db);
+    let run = || {
+        sync_device(
+            &phone.client,
+            &phone.db,
+            &root,
+            &phone.session,
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+    };
+    let mut settings = MusicSettings {
+        mode: MusicMode::Selected,
+        albums: vec![],
+        ..Default::default()
+    };
+    settings.playlists.push("beta".into());
+    store
+        .save_music(device, settings.clone())
+        .expect("select one playlist");
+    run().await.expect("send Beta");
+    settings.mode = MusicMode::Manual;
+    store
+        .save_music(device, settings.clone())
+        .expect("switch and seed installed list");
+    let installed = store.manual_tracks(device).expect("manual queue");
+    assert_eq!(installed.len(), 1);
+    assert_eq!(installed[0].id, beta.to_string());
+    assert!(installed[0].installed);
+    store
+        .edit_manual_tracks(
+            device,
+            ManualMusicEdit::AddTracks {
+                ids: vec![alpha.to_string()],
+            },
+        )
+        .expect("queue Alpha");
+    store
+        .edit_manual_tracks(
+            device,
+            ManualMusicEdit::RemoveTracks {
+                ids: vec![beta.to_string()],
+            },
+        )
+        .expect("queue Beta removal");
+    let sync = run().await.expect("apply manual edits");
+    assert_eq!((sync.added, sync.removed), (1, 1));
+    let requested = store
+        .edit_manual_tracks(device, ManualMusicEdit::AddPlaylist { id: "beta".into() })
+        .expect("queue playlist contents");
+    assert_eq!(
+        requested.len(),
+        2,
+        "repeated playlist items only transfer once"
+    );
+    let sync = run().await.expect("send playlist contents");
+    assert_eq!((sync.added, sync.removed), (1, 0));
+    assert_eq!(assert_consistent(&phone.db), 2);
+    settings.mode = MusicMode::Selected;
+    store
+        .save_music(device, settings)
+        .expect("restore automatic selection");
+    assert!(
+        store
+            .manual_tracks(device)
+            .expect("discard manual choices")
+            .is_empty()
+    );
+    let sync = run().await.expect("apply automatic selection");
+    assert_eq!((sync.added, sync.removed), (0, 1));
+    assert_eq!(assert_consistent(&phone.db), 1);
+    server.stop().await;
+}

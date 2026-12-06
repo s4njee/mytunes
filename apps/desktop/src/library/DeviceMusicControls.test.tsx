@@ -1,8 +1,64 @@
-import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { mockIPC } from "@tauri-apps/api/mocks";
-import { expect, test } from "vitest";
+import { afterEach, expect, test } from "vitest";
 import type { MusicSettings_Serialize } from "../bindings";
 import { DeviceMusicControls } from "./DeviceMusicControls";
+
+afterEach(cleanup);
+
+test("manual mode lists installed songs, queues Delete, and confirms the automatic switch", async () => {
+  let saved: MusicSettings_Serialize = {
+    mode: "manual",
+    playlists: [],
+    artists: [],
+    albums: [],
+    genres: [],
+    only_checked: true,
+    reserve_bytes: null,
+    auto_sync: true,
+  };
+  let songs = [
+    { id: "a", title: "Alpha", artist: "Ada", album: "Coast", installed: true, missing: false },
+  ];
+  const trackEdits: unknown[] = [];
+  mockIPC((command, args) => {
+    if (command === "sync_device_music_get")
+      return {
+        settings: saved,
+        choices: { playlists: [], artists: [], albums: [], genres: [] },
+        estimate: null,
+      };
+    if (command === "sync_device_manual_tracks") return songs;
+    if (command === "sync_device_manual_edit") {
+      trackEdits.push(args);
+      songs = [];
+      return songs;
+    }
+    if (command === "sync_device_music_save") {
+      saved = (args as { settings: MusicSettings_Serialize }).settings;
+      return null;
+    }
+    throw new Error(`unexpected IPC: ${command}`);
+  });
+  render(() => (
+    <DeviceMusicControls id="phone-1" name="Pod" capacity={null} online running={false} />
+  ));
+  const song = await screen.findByRole("checkbox", { name: "Select Alpha" });
+  expect(screen.getByText("On phone")).toBeTruthy();
+  fireEvent.click(song);
+  const remove = screen.getByRole<HTMLButtonElement>("button", { name: "Remove Selected" });
+  await waitFor(() => expect(remove.disabled).toBe(false));
+  fireEvent.keyDown(song, { key: "Delete" });
+  expect(await screen.findByText("No songs selected for this phone yet.")).toBeTruthy();
+  expect(trackEdits).toEqual([{ id: "phone-1", edit: { kind: "remove_tracks", ids: ["a"] } }]);
+  fireEvent.click(screen.getByRole("radio", { name: "Entire music library" }));
+  expect((await screen.findByRole("alert")).textContent).toContain(
+    "replaces this phone’s manual selection",
+  );
+  expect(saved.mode).toBe("manual");
+  fireEvent.click(screen.getByRole("button", { name: "Switch to Automatic" }));
+  await waitFor(() => expect(saved.mode).toBe("all"));
+});
 
 test("saved collections update the projection and an over-capacity phone cannot start", async () => {
   let saved: MusicSettings_Serialize = {

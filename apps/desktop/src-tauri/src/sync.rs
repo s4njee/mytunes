@@ -631,6 +631,48 @@ pub async fn sync_device_music_save(
     .map_err(|_| AppError::Unavailable)?
 }
 
+/// List the requested songs for a manually managed phone.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_device_manual_tracks(
+    id: String,
+    service: State<'_, SyncService>,
+) -> Result<Vec<mt_sync_server::music::ManualTrack>, AppError> {
+    let device = id.parse().map_err(|_| AppError::Unavailable)?;
+    let path = service.library_db.clone();
+    async_runtime::spawn_blocking(move || {
+        mt_sync_server::store::DesktopStore::open(&path)
+            .and_then(|store| store.manual_tracks(device))
+            .map_err(|_| AppError::Library)
+    })
+    .await
+    .map_err(|_| AppError::Unavailable)?
+}
+
+/// Queue additions or removals for the phone's next sync.
+#[tauri::command]
+#[specta::specta]
+pub async fn sync_device_manual_edit(
+    id: String,
+    edit: mt_sync_server::music::ManualMusicEdit,
+    service: State<'_, SyncService>,
+) -> Result<Vec<mt_sync_server::music::ManualTrack>, AppError> {
+    let device = id.parse().map_err(|_| AppError::Unavailable)?;
+    let path = service.library_db.clone();
+    async_runtime::spawn_blocking(move || {
+        mt_sync_server::store::DesktopStore::open(&path)
+            .and_then(|store| store.edit_manual_tracks(device, edit))
+            .map_err(|error| match error {
+                mt_sync_server::store::StoreError::NotManual => AppError::DeviceMusic {
+                    message: error.to_string(),
+                },
+                _ => AppError::Library,
+            })
+    })
+    .await
+    .map_err(|_| AppError::Unavailable)?
+}
+
 /// Paired phones currently sending requests to this desktop.
 #[tauri::command]
 #[specta::specta]

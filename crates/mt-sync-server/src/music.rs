@@ -15,7 +15,7 @@ pub enum MusicMode {
     All,
     /// Include the union of the specified collections.
     Selected,
-    /// Reserved for M5. Leave the device's audio as it is.
+    /// Include only tracks explicitly chosen for this phone.
     Manual,
 }
 
@@ -139,6 +139,28 @@ pub struct DeviceMusic {
     pub estimate: Option<MusicEstimate>,
 }
 
+/// A track selected for a manually managed phone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct ManualTrack {
+    pub id: String,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    /// The current revision has already reached the phone.
+    pub installed: bool,
+    /// A deleted or missing file cannot be sent until it is restored.
+    pub missing: bool,
+}
+
+/// One ordered desktop edit to the phone's requested list.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ManualMusicEdit {
+    AddTracks { ids: Vec<String> },
+    AddPlaylist { id: String },
+    RemoveTracks { ids: Vec<String> },
+}
+
 /// Result of asking a paired phone to sync.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "snake_case")]
@@ -151,8 +173,6 @@ pub enum QueueSync {
     Busy,
     /// The saved selection needs additional space.
     OverCapacity,
-    /// Manual music management is reserved for a later milestone.
-    Manual,
 }
 
 pub(crate) struct StorageSnapshot {

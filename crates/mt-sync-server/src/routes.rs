@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -15,7 +16,7 @@ use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use mt_sync_proto::events::{Event, EventKind};
 use mt_sync_proto::have::{self, HaveEntry};
-use mt_sync_proto::plan::{DeviceInputs, PlanOptions, SyncPlan, plan_sync};
+use mt_sync_proto::plan::{DeviceInputs, PlanOptions, plan_sync};
 use mt_sync_proto::wire::{
     BeginRequest, BeginResponse, CommitRequest, DeviceStatus, EventsRequest, EventsResponse, Hello,
     PairRequest, PairResponse, PlanResponse, ProgressRequest, SYNC_SESSION_HEADER, WireBatch,
@@ -59,6 +60,7 @@ struct StoredPlan {
     batch_tracks: Vec<Vec<(String, u32)>>,
     removed: Vec<String>,
     metadata_ids: Vec<String>,
+    artwork_ids: HashSet<String>,
     playlists: Option<Vec<WirePlaylist>>,
     rel_paths: HashMap<String, (String, u32, u64)>,
 }
@@ -128,6 +130,7 @@ pub struct AppState {
     presence: Mutex<Presence>,
     pub(crate) paired: tokio::sync::broadcast::Sender<Device>,
     pub(crate) progress: tokio::sync::watch::Sender<Option<SyncProgress>>,
+    pub(crate) file_requests: AtomicU64,
 }
 
 impl AppState {
@@ -142,6 +145,7 @@ impl AppState {
             presence: Mutex::default(),
             paired: tokio::sync::broadcast::channel(8).0,
             progress: tokio::sync::watch::channel(None).0,
+            file_requests: AtomicU64::new(0),
         }
     }
 
@@ -150,10 +154,7 @@ impl AppState {
     }
 
     pub(crate) fn queue_sync(&self, id: Uuid) -> Result<QueueSync, crate::store::StoreError> {
-        let (settings, estimate) = self.store.estimate_music(id)?;
-        if settings.mode == MusicMode::Manual {
-            return Ok(QueueSync::Manual);
-        }
+        let (_, estimate) = self.store.estimate_music(id)?;
         if estimate.is_some_and(|estimate| estimate.extra_bytes > 0) {
             return Ok(QueueSync::OverCapacity);
         }
@@ -307,6 +308,7 @@ pub(crate) fn router(state: Arc<AppState>) -> Router {
         .route("/v1/sync/{session}/playlists", get(playlists))
         .route("/v1/sync/{session}/metadata", get(metadata))
         .route("/v1/sync/{session}/artwork/{batch}", get(artwork))
+        .route("/v1/sync/{session}/artwork", post(artwork_by_id))
         .route("/v1/sync/{session}/progress", post(progress))
         .route("/v1/sync/{session}/commit", post(commit))
         .route("/v1/files/{track}/{rev}", get(file))
@@ -701,6 +703,7 @@ fn build_plan(
         settings,
         tracks: rows,
         mut playlists,
+        manual_managed,
     } = store.library(device)?;
     let library: Vec<_> = rows.iter().map(|r| r.track.clone()).collect();
     let inputs = DeviceInputs {
@@ -708,17 +711,10 @@ fn build_plan(
         free_bytes: begin.free_bytes,
         reserve_bytes: settings.reserve(begin.reserve_bytes),
     };
-    let plan = if settings.mode == MusicMode::Manual {
-        SyncPlan {
-            remove: Vec::new(),
-            batches: Vec::new(),
-            skipped: Vec::new(),
-            budget_bytes: inputs.free_bytes.saturating_sub(inputs.reserve_bytes),
-            bytes_to_add: 0,
-        }
-    } else {
-        plan_sync(&library, &inputs, PlanOptions::default())
-    };
+    let mut plan = plan_sync(&library, &inputs, PlanOptions::default());
+    if let Some(managed) = manual_managed {
+        plan.remove.retain(|id| managed.contains(id));
+    }
     if desktop_requested
         && plan
             .skipped
@@ -806,6 +802,11 @@ fn build_plan(
     }
     let mut metadata_ids: Vec<String> = rel_paths.keys().cloned().collect();
     metadata_ids.sort();
+    let artwork_ids = rows
+        .iter()
+        .filter(|row| rel_paths.contains_key(&row.id))
+        .filter_map(|row| row.artwork_id.clone())
+        .collect();
     let id = Uuid::new_v4();
     let response = PlanResponse {
         plan_id: id,
@@ -813,6 +814,7 @@ fn build_plan(
         budget_bytes: plan.budget_bytes,
         remove: plan.remove.iter().map(|k| Uuid::from_bytes(*k)).collect(),
         metadata_pages: metadata_ids.len().div_ceil(METADATA_PAGE) as u32,
+        artwork_by_id: true,
         batches,
         skipped: plan
             .skipped
@@ -833,6 +835,7 @@ fn build_plan(
             .map(|k| Uuid::from_bytes(*k).to_string())
             .collect(),
         metadata_ids,
+        artwork_ids,
         playlists,
         rel_paths,
     })
@@ -940,7 +943,35 @@ async fn artwork(
         .ok_or(ApiError(StatusCode::NOT_FOUND, "no such batch"))?
         .artwork
         .clone();
-    let store = state.store.clone();
+    render_artwork(state.store.clone(), ids).await
+}
+
+async fn artwork_by_id(
+    State(state): State<Arc<AppState>>,
+    Extension(device): Extension<Device>,
+    Path(session): Path<String>,
+    Json(ids): Json<Vec<String>>,
+) -> ApiResult<Response> {
+    let plan = session_plan(&state, &session, &device)?;
+    if ids.len() > 32 {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "at most 32 artwork IDs per request",
+        ));
+    }
+    if ids.iter().any(|id| !plan.artwork_ids.contains(id)) {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "artwork not present in the current plan",
+        ));
+    }
+    let mut ids = ids;
+    ids.sort_unstable();
+    ids.dedup();
+    render_artwork(state.store.clone(), ids).await
+}
+
+async fn render_artwork(store: Arc<DesktopStore>, ids: Vec<String>) -> ApiResult<Response> {
     let body = blocking(move || {
         let mut out = Vec::new();
         for id in ids {
@@ -986,6 +1017,7 @@ async fn file(
     Path((track, rev)): Path<(String, u32)>,
     headers: HeaderMap,
 ) -> ApiResult<Response> {
+    state.file_requests.fetch_add(1, Ordering::Relaxed);
     let session = headers
         .get(SYNC_SESSION_HEADER)
         .map(|value| {

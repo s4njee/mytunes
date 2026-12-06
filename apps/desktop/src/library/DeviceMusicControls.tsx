@@ -6,6 +6,7 @@ import {
   type MusicEstimate,
   type MusicSettings_Serialize,
 } from "../bindings";
+import { ManualMusic } from "./ManualMusic";
 
 const GB = 1_000_000_000;
 const limits = [0, GB, 2 * GB, 5 * GB, 10 * GB, 20 * GB];
@@ -34,6 +35,7 @@ export function DeviceMusicControls(props: {
   capacity: number | null;
   online: boolean;
   running: boolean;
+  manualRevision?: string;
 }) {
   const [settings, setSettings] = createSignal<MusicSettings_Serialize>();
   const [choices, setChoices] = createSignal<MusicChoices>();
@@ -43,6 +45,7 @@ export function DeviceMusicControls(props: {
   const [saving, setSaving] = createSignal(false);
   const [requesting, setRequesting] = createSignal(false);
   const [reload, setReload] = createSignal(0);
+  const [switchTo, setSwitchTo] = createSignal<"all" | "selected">();
   let edit = 0;
   let disposed = false;
   let lastSaved: MusicSettings_Serialize | undefined;
@@ -51,7 +54,7 @@ export function DeviceMusicControls(props: {
   });
 
   createEffect(
-    () => [props.id, reload()] as const,
+    () => [props.id, props.manualRevision, reload()] as const,
     ([id]) => {
       let current = true;
       setLoadingError(false);
@@ -114,13 +117,7 @@ export function DeviceMusicControls(props: {
 
   const extra = () => estimate()?.extra_bytes ?? 0;
   const canStart = () =>
-    !!settings() &&
-    settings()?.mode !== "manual" &&
-    props.online &&
-    !props.running &&
-    !saving() &&
-    !requesting() &&
-    extra() === 0;
+    !!settings() && props.online && !props.running && !saving() && !requesting() && extra() === 0;
   async function start() {
     if (!canStart()) return;
     setRequesting(true);
@@ -133,7 +130,6 @@ export function DeviceMusicControls(props: {
           offline: `Open MyTunes Pod on ${props.name} and connect to the same network.`,
           busy: "This phone is already syncing.",
           over_capacity: "The selection no longer fits. Review its storage and try again.",
-          manual: "Manual music management is not available yet.",
         }[result.data],
       );
       if (result.data === "over_capacity") setReload((n) => n + 1);
@@ -167,6 +163,13 @@ export function DeviceMusicControls(props: {
                   type="radio"
                   name="music-sync-mode"
                   checked={current().mode === "all"}
+                  disabled={saving() || props.running}
+                  onClick={(event) => {
+                    if (current().mode === "manual") {
+                      event.preventDefault();
+                      setSwitchTo("all");
+                    }
+                  }}
                   onChange={() => save({ mode: "all" })}
                 />
                 Entire music library
@@ -176,6 +179,13 @@ export function DeviceMusicControls(props: {
                   type="radio"
                   name="music-sync-mode"
                   checked={current().mode === "selected"}
+                  disabled={saving() || props.running}
+                  onClick={(event) => {
+                    if (current().mode === "manual") {
+                      event.preventDefault();
+                      setSwitchTo("selected");
+                    }
+                  }}
                   onChange={() => save({ mode: "selected" })}
                 />
                 Selected playlists, artists, albums and genres
@@ -185,11 +195,43 @@ export function DeviceMusicControls(props: {
                   type="radio"
                   name="music-sync-mode"
                   checked={current().mode === "manual"}
-                  disabled
+                  disabled={saving() || props.running}
+                  onChange={() => save({ mode: "manual" })}
                 />
-                Manually manage music (coming in M5)
+                Manually manage music
               </label>
             </fieldset>
+            <Show when={switchTo()}>
+              {(mode) => (
+                <div class="manual-warning" role="alert">
+                  <p>
+                    Switching to automatic sync replaces this phone’s manual selection. Songs
+                    excluded by the new selection will be removed at the next sync.
+                  </p>
+                  <button type="button" onClick={() => setSwitchTo(undefined)}>
+                    Keep Manual
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const next = mode();
+                      setSwitchTo(undefined);
+                      save({ mode: next });
+                    }}
+                  >
+                    Switch to Automatic
+                  </button>
+                </div>
+              )}
+            </Show>
+            <Show when={current().mode === "manual" && !saving()}>
+              <ManualMusic
+                id={props.id}
+                revision={props.manualRevision}
+                running={props.running}
+                changed={() => setReload((n) => n + 1)}
+              />
+            </Show>
             <Show when={current().mode === "selected" && choices()}>
               {(options) => (
                 <For each={groups}>
@@ -204,14 +246,16 @@ export function DeviceMusicControls(props: {
                 </For>
               )}
             </Show>
-            <label class="sync-music-row">
-              <input
-                type="checkbox"
-                checked={current().only_checked}
-                onChange={(event) => save({ only_checked: event.currentTarget.checked })}
-              />
-              Only sync checked songs
-            </label>
+            <Show when={current().mode !== "manual"}>
+              <label class="sync-music-row">
+                <input
+                  type="checkbox"
+                  checked={current().only_checked}
+                  onChange={(event) => save({ only_checked: event.currentTarget.checked })}
+                />
+                Only sync checked songs
+              </label>
+            </Show>
             <label class="sync-music-row">
               Reserve free space
               <select
@@ -237,14 +281,16 @@ export function DeviceMusicControls(props: {
                 </Show>
               </select>
             </label>
-            <label class="sync-music-row">
-              <input
-                type="checkbox"
-                checked={current().auto_sync}
-                onChange={(event) => save({ auto_sync: event.currentTarget.checked })}
-              />
-              Automatically sync when this phone connects
-            </label>
+            <Show when={current().mode !== "manual"}>
+              <label class="sync-music-row">
+                <input
+                  type="checkbox"
+                  checked={current().auto_sync}
+                  onChange={(event) => save({ auto_sync: event.currentTarget.checked })}
+                />
+                Automatically sync when this phone connects
+              </label>
+            </Show>
             <Show
               when={estimate()}
               fallback={<p>Projected storage appears after the phone reports its capacity.</p>}

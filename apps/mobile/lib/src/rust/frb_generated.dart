@@ -2427,6 +2427,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  bool dco_decode_box_autoadd_bool(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw as bool;
+  }
+
+  @protected
   BrowseFilter dco_decode_box_autoadd_browse_filter(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return dco_decode_browse_filter(raw);
@@ -2508,12 +2514,13 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   BrowseFilter dco_decode_browse_filter(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     final arr = raw as List<dynamic>;
-    if (arr.length != 3)
-      throw Exception('unexpected arr length: expect 3 but see ${arr.length}');
+    if (arr.length != 4)
+      throw Exception('unexpected arr length: expect 4 but see ${arr.length}');
     return BrowseFilter(
       artist: dco_decode_opt_String(arr[0]),
       genre: dco_decode_opt_String(arr[1]),
       composer: dco_decode_opt_String(arr[2]),
+      forShuffle: dco_decode_opt_box_autoadd_bool(arr[3]),
     );
   }
 
@@ -2744,6 +2751,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   AlbumId? dco_decode_opt_box_autoadd_album_id(dynamic raw) {
     // Codec=Dco (DartCObject based), see doc to use other codecs
     return raw == null ? null : dco_decode_box_autoadd_album_id(raw);
+  }
+
+  @protected
+  bool? dco_decode_opt_box_autoadd_bool(dynamic raw) {
+    // Codec=Dco (DartCObject based), see doc to use other codecs
+    return raw == null ? null : dco_decode_box_autoadd_bool(raw);
   }
 
   @protected
@@ -3138,6 +3151,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  bool sse_decode_box_autoadd_bool(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    return (sse_decode_bool(deserializer));
+  }
+
+  @protected
   BrowseFilter sse_decode_box_autoadd_browse_filter(
     SseDeserializer deserializer,
   ) {
@@ -3236,10 +3255,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     var var_artist = sse_decode_opt_String(deserializer);
     var var_genre = sse_decode_opt_String(deserializer);
     var var_composer = sse_decode_opt_String(deserializer);
+    var var_forShuffle = sse_decode_opt_box_autoadd_bool(deserializer);
     return BrowseFilter(
       artist: var_artist,
       genre: var_genre,
       composer: var_composer,
+      forShuffle: var_forShuffle,
     );
   }
 
@@ -3530,6 +3551,17 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
 
     if (sse_decode_bool(deserializer)) {
       return (sse_decode_box_autoadd_album_id(deserializer));
+    } else {
+      return null;
+    }
+  }
+
+  @protected
+  bool? sse_decode_opt_box_autoadd_bool(SseDeserializer deserializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    if (sse_decode_bool(deserializer)) {
+      return (sse_decode_box_autoadd_bool(deserializer));
     } else {
       return null;
     }
@@ -4006,6 +4038,12 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
   }
 
   @protected
+  void sse_encode_box_autoadd_bool(bool self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    sse_encode_bool(self, serializer);
+  }
+
+  @protected
   void sse_encode_box_autoadd_browse_filter(
     BrowseFilter self,
     SseSerializer serializer,
@@ -4116,6 +4154,7 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_opt_String(self.artist, serializer);
     sse_encode_opt_String(self.genre, serializer);
     sse_encode_opt_String(self.composer, serializer);
+    sse_encode_opt_box_autoadd_bool(self.forShuffle, serializer);
   }
 
   @protected
@@ -4372,6 +4411,16 @@ class RustLibApiImpl extends RustLibApiImplPlatform implements RustLibApi {
     sse_encode_bool(self != null, serializer);
     if (self != null) {
       sse_encode_box_autoadd_album_id(self, serializer);
+    }
+  }
+
+  @protected
+  void sse_encode_opt_box_autoadd_bool(bool? self, SseSerializer serializer) {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+
+    sse_encode_bool(self != null, serializer);
+    if (self != null) {
+      sse_encode_box_autoadd_bool(self, serializer);
     }
   }
 

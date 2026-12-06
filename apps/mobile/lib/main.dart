@@ -646,7 +646,7 @@ class _LibraryHomeState extends State<_LibraryHome>
           : null;
       final tracks = switch (origin) {
         _ when shuffle => (await library.browseSongs(
-          filter: const BrowseFilter(),
+          filter: const BrowseFilter(forShuffle: true),
         )).toList()..shuffle(),
         PodScreen.albums when album != null => await library.albumTracks(
           id: album.id,

@@ -5,7 +5,10 @@ use gen_fixtures::{sine, wav_bytes};
 use lofty::file::TaggedFileExt;
 use lofty::tag::items::popularimeter::{Popularimeter, StarRating};
 use lofty::tag::{Accessor, ItemKey, ItemValue, Tag, TagExt, TagItem, TagType};
-use mt_db::{EditTrackError, edit_track_tags, open_desktop, scan_library_folder};
+use mt_db::{
+    EditTrackError, TrackOptionEdits, edit_track_info, edit_track_tags, open_desktop,
+    scan_library_folder, track_info,
+};
 use mt_meta::read_metadata;
 use mt_meta::tag_write::{TagEdit, TagEdits, TagWriteError};
 use mt_types::TrackId;
@@ -38,6 +41,170 @@ fn rename() -> TagEdits {
         title: TagEdit::Set("Edited".into()),
         ..TagEdits::default()
     }
+}
+
+#[test]
+fn locate_reconnects_exact_moved_files_and_searches_the_same_folder() {
+    use mt_db::recover::{RecoverError, locate_neighbors, locate_track};
+    let dir = tempfile::tempdir().expect("fixture directory");
+    let (mut db, first, id) = import_tone(dir.path());
+    let second = dir.path().join("neighbor.wav");
+    fs::write(&second, wav_bytes(&sine(44_100, 16, &[220.0], 0.1, 0.5))).expect("write neighbor");
+    scan_library_folder(&mut db, dir.path(), |_| {}).expect("import neighbor");
+    let moved = dir.path().join("Moved");
+    fs::create_dir(&moved).expect("create destination");
+    let relocated = moved.join("different-name.wav");
+    let neighbor = moved.join("also-renamed.wav");
+    fs::rename(&first, &relocated).expect("move first");
+    fs::rename(&second, &neighbor).expect("move neighbor");
+    assert!(matches!(
+        locate_track(&mut db, &id, &neighbor),
+        Err(RecoverError::Different)
+    ));
+    locate_track(&mut db, &id, &relocated).expect("locate original bytes");
+    assert_eq!(
+        locate_neighbors(&mut db, &id).expect("find neighboring bytes"),
+        1
+    );
+    assert_eq!(
+        locate_neighbors(&mut db, &id).expect("nothing else to recover"),
+        0
+    );
+    let repaired: u32 = db.query_row("SELECT count(*) FROM tracks WHERE missing = 0 AND file_rev = 1 AND file_path IN (?1, ?2)", (relocated.to_str(), neighbor.to_str()), |row| row.get(0)).expect("new paths and unchanged revisions");
+    assert_eq!(repaired, 2);
+}
+
+#[test]
+fn organized_import_and_edit_move_only_the_copy_and_keep_the_revision() {
+    use mt_db::{ManagedMedia, edit_track_info_in_media, import_library_paths};
+    let dir = tempfile::tempdir().expect("fixture directory");
+    let original_dir = dir.path().join("Originals");
+    fs::create_dir(&original_dir).expect("source folder");
+    let (mut original_db, source, original_id) = import_tone(&original_dir);
+    edit_track_tags(
+        &mut original_db,
+        &original_id,
+        &TagEdits {
+            album_artist: TagEdit::Set("CON".into()),
+            album: TagEdit::Set("Tour: Live".into()),
+            disc_number: TagEdit::Set(2),
+            track_number: TagEdit::Set(3),
+            ..Default::default()
+        },
+    )
+    .expect("prepare the source tags");
+    let original = fs::read(&source).expect("source bytes");
+    let root = dir.path().join("MyTunes Media");
+    let policy = ManagedMedia {
+        folder: &root,
+        copy_files: true,
+        organize: true,
+    };
+    let mut db = open_desktop(dir.path().join("organized.sqlite")).expect("managed library");
+    let report = import_library_paths(&mut db, std::slice::from_ref(&source), &policy, |_| {})
+        .expect("import with copy");
+    assert_eq!(report.read, 1);
+    let (id, old): (String, String) = db
+        .query_row("SELECT id, file_path FROM tracks", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .expect("managed copy");
+    assert!(Path::new(&old).ends_with("_CON/Tour_ Live/2-03 Original.wav"));
+    edit_track_info_in_media(
+        &mut db,
+        &TrackId(id.clone()),
+        &TagEdits {
+            title: TagEdit::Set("A new name".into()),
+            album: TagEdit::Set("Second Tour".into()),
+            ..Default::default()
+        },
+        TrackOptionEdits::default(),
+        Some(&root),
+    )
+    .expect("organize edited copy");
+    let (new, rev): (String, i64) = db
+        .query_row(
+            "SELECT file_path, file_rev FROM tracks WHERE id = ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("organized row");
+    assert_eq!(rev, 1);
+    assert!(!Path::new(&old).exists());
+    assert!(Path::new(&new).ends_with("_CON/Second Tour/2-03 A new name.wav"));
+    assert_eq!(
+        read_metadata(Path::new(&new)).expect("copied tags").title,
+        "A new name"
+    );
+    assert_eq!(fs::read(&source).expect("original remains"), original);
+    let report =
+        import_library_paths(&mut db, &[source], &policy, |_| {}).expect("reimport the original");
+    assert_eq!(report.read, 0);
+}
+
+#[test]
+fn get_info_preserves_unedited_options_and_writes_only_requested_tags() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut db, path, id) = import_tone(dir.path());
+    let original = track_info(&db, &id).unwrap().unwrap();
+    assert_eq!(original.sample_rate_hz, Some(44_100));
+    assert_eq!(original.tags.title.as_deref(), Some("Original"));
+    assert_eq!(
+        original.tags.composer.as_deref(),
+        Some("Keep this composer")
+    );
+    assert!(!original.remember_position);
+    assert!(!original.skip_when_shuffling);
+
+    let original_bytes = fs::read(&path).unwrap();
+    edit_track_info(
+        &mut db,
+        &id,
+        &TagEdits::default(),
+        TrackOptionEdits {
+            remember_position: Some(true),
+            skip_when_shuffling: Some(true),
+        },
+    )
+    .unwrap();
+    assert_eq!(fs::read(&path).unwrap(), original_bytes);
+    db.execute(
+        "UPDATE tracks SET resume_position_ms = 75 WHERE id = ?1",
+        [&id.0],
+    )
+    .unwrap();
+    edit_track_info(
+        &mut db,
+        &id,
+        &TagEdits {
+            composer: TagEdit::Set("New composer".into()),
+            sort_title: TagEdit::Set("Edited sorting name".into()),
+            ..TagEdits::default()
+        },
+        TrackOptionEdits {
+            remember_position: Some(false),
+            skip_when_shuffling: None,
+        },
+    )
+    .unwrap();
+    let file = read_metadata(&path).unwrap();
+    assert_eq!(file.composer.as_deref(), Some("New composer"));
+    assert_eq!(file.sort_title.as_deref(), Some("Edited sorting name"));
+    let info = track_info(&db, &id).unwrap().unwrap();
+    assert_eq!(info.tags.title, original.tags.title);
+    assert_eq!(info.tags.artist, original.tags.artist);
+    assert_eq!(info.tags.composer, file.composer);
+    assert_eq!(info.tags.sort_title, file.sort_title);
+    assert!(info.skip_when_shuffling);
+    assert!(!info.remember_position);
+    let (rev, resume): (i64, i64) = db
+        .query_row(
+            "SELECT file_rev, resume_position_ms FROM tracks WHERE id = ?1",
+            [&id.0],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((rev, resume), (1, 0));
 }
 
 #[test]

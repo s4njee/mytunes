@@ -271,6 +271,7 @@ fn edits_every_supported_audio_format_and_preserves_unrelated_tags() {
             compilation: Set(true),
             rating: Set(80),
             front_cover: Set(cover.get_ref().clone()),
+            ..TagEdits::default()
         };
 
         let staged = PreparedTagWrite::prepare(&file, &tag)

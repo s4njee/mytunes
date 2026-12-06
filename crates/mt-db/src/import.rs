@@ -78,12 +78,15 @@ pub struct ManagedMedia<'a> {
     pub folder: &'a Path,
     /// Whether to copy new paths into MyTunes Media.
     pub copy_files: bool,
+    /// Place new copies under album artist and album directories.
+    pub organize: bool,
 }
 
 struct MediaFolder<'a> {
     canonical: PathBuf,
     requested: &'a Path,
     copy_files: bool,
+    organize: bool,
 }
 
 /// Import files or folders. Only directory selections reconcile missing tracks.
@@ -119,6 +122,7 @@ pub fn import_library_paths(
         canonical: resolve_media_folder(media.folder).unwrap_or_else(|_| media.folder.to_owned()),
         requested: media.folder,
         copy_files: media.copy_files,
+        organize: media.organize,
     };
     let mut report = scan_selection(db, &roots, &folders, Some(&media), on_progress)?;
     report.file_errors.extend(errors);
@@ -157,6 +161,23 @@ fn scan_selection(
     let mut existing = HashMap::new();
     let mut previous = HashMap::new();
     let mut copies = HashMap::new();
+    let mut origins = HashMap::new();
+    if media.is_some() {
+        let mut statement = transaction.prepare(
+            "SELECT source_path, file_path, missing
+            FROM managed_imports JOIN tracks ON tracks.id = managed_imports.track_id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                PathBuf::from(row.get::<_, String>(0)?),
+                (
+                    PathBuf::from(row.get::<_, String>(1)?),
+                    row.get::<_, bool>(2)?,
+                ),
+            ))
+        })?;
+        origins = rows.collect::<rusqlite::Result<_>>()?;
+    }
     {
         let mut select = transaction.prepare(
             "SELECT file_path, size_bytes, file_mtime_ns, file_hash IS NOT NULL, missing,
@@ -234,6 +255,12 @@ fn scan_selection(
             &previous,
             &known_artwork,
             |path| {
+                if origins
+                    .get(path)
+                    .is_some_and(|(copy, missing)| !missing && copy.is_file())
+                {
+                    return false;
+                }
                 !media
                     .and_then(|media| managed_path(&media.canonical, path))
                     .is_some_and(|destination| {
@@ -253,9 +280,30 @@ fn scan_selection(
                     (media, existing_path, &mut file.result)
                     && let Some(destination) = managed_path(&media.canonical, &file.path)
                 {
-                    let prior = copies.get(&destination);
+                    let prior = origins.get(&file.path).or_else(|| copies.get(&destination));
                     if media.copy_files || prior.is_some() {
-                        let destination = prior.map_or(destination, |(path, _)| path.clone());
+                        let destination = if let Some((path, _)) = prior {
+                            path.clone()
+                        } else if media.organize {
+                            let relative =
+                                crate::organize::relative_path(&file.path, &track.metadata);
+                            match crate::organize::choose_path(
+                                &transaction,
+                                &media.canonical,
+                                &relative,
+                                None,
+                            ) {
+                                Ok(path) => path,
+                                Err(error) => {
+                                    report
+                                        .file_errors
+                                        .push((file.path, ScanFileError::Io(error)));
+                                    return Ok(());
+                                }
+                            }
+                        } else {
+                            destination
+                        };
                         match copy_media(&file.path, &destination, track) {
                             Ok(true) => copied.0.push(destination.clone()),
                             Ok(false) => {}
@@ -287,6 +335,13 @@ fn scan_selection(
                             existing.remove(stored_path);
                         }
                         save_track(&mut upsert, path, &track, added_at_ms, artwork, true)?;
+                        if copied_path.is_some()
+                            && let Some(source) = file.path.to_str()
+                        {
+                            transaction.execute("INSERT INTO managed_imports(source_path, track_id)
+                                SELECT ?1, id FROM tracks WHERE file_path = ?2
+                                ON CONFLICT(source_path) DO UPDATE SET track_id = excluded.track_id", (source, path))?;
+                        }
                         artwork_dirty = true;
                         report.read += 1;
                     }

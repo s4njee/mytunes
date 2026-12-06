@@ -232,3 +232,43 @@
 .sync-start {
   justify-self: end;
 }
+.manual-music {
+  display: grid;
+  gap: 0.5rem;
+}
+
+.manual-music :is(h4, p) {
+  margin: 0;
+}
+
+.manual-tracks {
+  max-block-size: 15rem;
+  overflow: auto;
+  border: 1px solid var(--mt-desktop-control-edge);
+}
+
+.manual-tracks table {
+  inline-size: 100%;
+  border-collapse: collapse;
+  text-align: start;
+}
+
+.manual-tracks :is(td, th) {
+  padding: 0.25rem 0.5rem;
+  text-align: start;
+}
+
+.manual-tracks thead {
+  position: sticky;
+  inset-block-start: 0;
+  background: var(--mt-desktop-header);
+}
+
+.manual-warning {
+  padding: 0.5rem;
+  border: 1px solid var(--mt-accent);
+}
+
+.manual-warning button + button {
+  margin-inline-start: 0.5rem;
+}

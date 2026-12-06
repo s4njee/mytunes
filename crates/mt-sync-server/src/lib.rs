@@ -89,6 +89,13 @@ pub struct SyncServer {
 }
 
 impl SyncServer {
+    /// Number of authenticated audio file requests handled by this listener.
+    pub fn file_request_count(&self) -> u64 {
+        self.state
+            .file_requests
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Starts the server on the current Tokio runtime.
     ///
     /// # Errors

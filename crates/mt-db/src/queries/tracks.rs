@@ -159,6 +159,8 @@ impl<'a> TrackSearch<'a> {
 pub struct TrackFilter<'a> {
     /// Limit membership to this manual playlist, preserving repeated picks.
     pub playlist: Option<&'a PlaylistId>,
+    /// Exact album release key, including artist, year and compilation.
+    pub release: Option<&'a str>,
     /// Genre shown in the column browser.
     pub genre: Option<&'a str>,
     /// Track artist or the compilation group `Various Artists`.
@@ -248,6 +250,13 @@ fn track_scope<'a>(
             sql.push_str(condition);
             args.push(value);
         }
+    }
+    if let Some(release) = filter.release {
+        sql.push_str(if args.is_empty() { " WHERE " } else { " AND " });
+        sql.push_str(&format!(
+            "json_array(tracks.album, {ALBUM_DISPLAY_ARTIST}, tracks.year, tracks.compilation) = ?"
+        ));
+        args.push(Cow::Borrowed(release));
     }
     (sql, args)
 }
@@ -502,6 +511,7 @@ impl LibraryQueries<'_> {
     ) -> Result<BrowserFacets, QueryError> {
         let source = TrackFilter {
             playlist: filter.playlist,
+            release: filter.release,
             ..TrackFilter::default()
         };
         Ok(BrowserFacets {

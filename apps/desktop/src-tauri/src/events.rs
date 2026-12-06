@@ -43,6 +43,21 @@ pub struct LibraryChanged {
 #[derive(Clone, Debug, Deserialize, Serialize, Type, Event)]
 pub struct ToggleColumnBrowser;
 
+/// The native View menu requested Songs or Albums.
+#[derive(Clone, Debug, Deserialize, Serialize, Type, Event)]
+pub struct SwitchAlbumView {
+    pub albums: bool,
+}
+
+/// A single artwork-sized image was dropped on the main library window.
+#[derive(Clone, Debug, Deserialize, Serialize, Type, Event)]
+pub struct ArtworkDropped {
+    pub path: String,
+    /// Webview coordinates after scaling the native pointer position.
+    pub x: f64,
+    pub y: f64,
+}
+
 /// Notifies the UI when a paired device becomes reachable.
 #[derive(Clone, Debug, Deserialize, Serialize, Type, Event)]
 pub struct DeviceOnline {

@@ -49,7 +49,7 @@ struct TrackMarker {
 struct QueueInput {
     output: AudioSpec,
     current: PreparedTrack,
-    paths: VecDeque<PathBuf>,
+    paths: VecDeque<(PathBuf, u64)>,
     prefetch: Option<JoinHandle<Result<PreparedTrack, RenderError>>>,
     index: usize,
     position_ms: u64,
@@ -59,6 +59,7 @@ struct QueueInput {
 
 struct PreparedTrack {
     decoder: AudioDecoder,
+    position_ms: u64,
     head: Option<Vec<f32>>,
 }
 
@@ -69,7 +70,11 @@ impl PreparedTrack {
             decoder.seek(position_ms)?;
         }
         let head = decoder.next_samples()?.map(<[f32]>::to_vec);
-        Ok(Self { decoder, head })
+        Ok(Self {
+            decoder,
+            position_ms,
+            head,
+        })
     }
 
     fn append(&mut self, channels: usize, output: &mut Vec<f32>) -> Result<usize, RenderError> {
@@ -103,8 +108,23 @@ impl AudioQueue {
         position_ms: u64,
         gapless: bool,
     ) -> Result<Self, RenderError> {
-        let (first, rest) = paths.split_first().ok_or(RenderError::EmptyQueue)?;
-        let current = PreparedTrack::open(first, position_ms)?;
+        let tracks = paths
+            .iter()
+            .enumerate()
+            .map(|(index, path)| (path.clone(), if index == 0 { position_ms } else { 0 }))
+            .collect::<Vec<_>>();
+        Self::open_positions(&tracks, output, gapless)
+    }
+
+    /// Open a queue with a start position for every track.
+    pub(crate) fn open_positions(
+        tracks: &[(PathBuf, u64)],
+        output: AudioSpec,
+        gapless: bool,
+    ) -> Result<Self, RenderError> {
+        let ((first, position_ms), rest) = tracks.split_first().ok_or(RenderError::EmptyQueue)?;
+        let current = PreparedTrack::open(first, *position_ms)?;
+        let position_ms = current.position_ms;
         let run = OutputRun::new(
             current.decoder.spec().sample_rate,
             output,
@@ -331,11 +351,11 @@ impl QueueInput {
         {
             return Ok(());
         }
-        if let Some(path) = self.paths.pop_front() {
+        if let Some((path, position)) = self.paths.pop_front() {
             self.prefetch = Some(
                 thread::Builder::new()
                     .name("mt-audio-prefetch".into())
-                    .spawn(move || PreparedTrack::open(&path, 0))
+                    .spawn(move || PreparedTrack::open(&path, position))
                     .map_err(RenderError::PrefetchStart)?,
             );
         }
@@ -345,14 +365,14 @@ impl QueueInput {
     fn advance(&mut self) -> Result<bool, RenderError> {
         self.current = if let Some(worker) = self.prefetch.take() {
             worker.join().map_err(|_| RenderError::PrefetchFailed)??
-        } else if let Some(path) = self.paths.pop_front() {
-            PreparedTrack::open(&path, 0)?
+        } else if let Some((path, position)) = self.paths.pop_front() {
+            PreparedTrack::open(&path, position)?
         } else {
             self.exhausted = true;
             return Ok(false);
         };
         self.index += 1;
-        self.position_ms = 0;
+        self.position_ms = self.current.position_ms;
         self.frames_seen = 0;
         Ok(true)
     }

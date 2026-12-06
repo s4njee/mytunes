@@ -2887,10 +2887,12 @@ impl SseDecode for crate::api::device::BrowseFilter {
         let mut var_artist = <Option<String>>::sse_decode(deserializer);
         let mut var_genre = <Option<String>>::sse_decode(deserializer);
         let mut var_composer = <Option<String>>::sse_decode(deserializer);
+        let mut var_forShuffle = <Option<bool>>::sse_decode(deserializer);
         return crate::api::device::BrowseFilter {
             artist: var_artist,
             genre: var_genre,
             composer: var_composer,
+            for_shuffle: var_forShuffle,
         };
     }
 }
@@ -3211,6 +3213,17 @@ impl SseDecode for Option<crate::api::device::AlbumId> {
     fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
         if (<bool>::sse_decode(deserializer)) {
             return Some(<crate::api::device::AlbumId>::sse_decode(deserializer));
+        } else {
+            return None;
+        }
+    }
+}
+
+impl SseDecode for Option<bool> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_decode(deserializer: &mut flutter_rust_bridge::for_generated::SseDeserializer) -> Self {
+        if (<bool>::sse_decode(deserializer)) {
+            return Some(<bool>::sse_decode(deserializer));
         } else {
             return None;
         }
@@ -3908,6 +3921,7 @@ impl flutter_rust_bridge::IntoDart for crate::api::device::BrowseFilter {
             self.artist.into_into_dart().into_dart(),
             self.genre.into_into_dart().into_dart(),
             self.composer.into_into_dart().into_dart(),
+            self.for_shuffle.into_into_dart().into_dart(),
         ]
         .into_dart()
     }
@@ -4613,6 +4627,7 @@ impl SseEncode for crate::api::device::BrowseFilter {
         <Option<String>>::sse_encode(self.artist, serializer);
         <Option<String>>::sse_encode(self.genre, serializer);
         <Option<String>>::sse_encode(self.composer, serializer);
+        <Option<bool>>::sse_encode(self.for_shuffle, serializer);
     }
 }
 
@@ -4859,6 +4874,16 @@ impl SseEncode for Option<crate::api::device::AlbumId> {
         <bool>::sse_encode(self.is_some(), serializer);
         if let Some(value) = self {
             <crate::api::device::AlbumId>::sse_encode(value, serializer);
+        }
+    }
+}
+
+impl SseEncode for Option<bool> {
+    // Codec=Sse (Serialization based), see doc to use other codecs
+    fn sse_encode(self, serializer: &mut flutter_rust_bridge::for_generated::SseSerializer) {
+        <bool>::sse_encode(self.is_some(), serializer);
+        if let Some(value) = self {
+            <bool>::sse_encode(value, serializer);
         }
     }
 }
