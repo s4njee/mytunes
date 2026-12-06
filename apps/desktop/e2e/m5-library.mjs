@@ -136,13 +136,27 @@ export async function checkM5Library({ dbPath, sessionPath: s, wd, find, setting
       await exec(
         `Array.from(document.querySelectorAll('.appearance-options button')).find((button) => button.textContent.trim() === 'View as Songs').click();`,
       );
-      await find('.track-table tr:has(input[aria-label="Sync First Light"]) .track-name:enabled');
-      await exec(`
-        const name = Array.from(document.querySelectorAll('.track-name')).find((button) => button.textContent.includes('First Light'));
-        const dataTransfer = new DataTransfer();
-        name.closest('tr').dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer }));
-        document.querySelector('.source-device .source-button').dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer }));
-      `);
+      const dropped = await wd("POST", `${s}/execute/async`, {
+        script: `const done = arguments[arguments.length - 1];
+          let attempts = 60;
+          const drag = () => {
+            const row = document.querySelector('.track-table tr[draggable="true"]:has(input[aria-label="Sync First Light"])');
+            const phone = document.querySelector('.source-device .source-button');
+            if (row && phone) {
+              const dataTransfer = new DataTransfer();
+              row.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer }));
+              if (dataTransfer.types.length > 0) {
+                phone.dispatchEvent(new DragEvent('drop', { bubbles: true, dataTransfer }));
+                return done(true);
+              }
+            }
+            if (attempts-- > 0) setTimeout(drag, 50);
+            else done(false);
+          };
+          drag();`,
+        args: [],
+      });
+      if (!dropped) throw new Error("Could not drag the loaded song to the phone");
       await click(".source-device .source-button");
       await find('.manual-tracks input[aria-label="Select First Light"]');
     }
