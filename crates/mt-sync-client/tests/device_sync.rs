@@ -1094,6 +1094,10 @@ async fn manual_mode_adds_and_removes_only_queued_songs() {
             },
         )
         .expect("queue Alpha");
+    let (_, estimate) = store.estimate_music(device).expect("project both songs");
+    let estimate = estimate.expect("capacity was reported by the phone");
+    assert_eq!(estimate.tracks, 2);
+    assert_eq!(estimate.audio_bytes, 300_000);
     store
         .edit_manual_tracks(
             device,
@@ -1102,6 +1106,10 @@ async fn manual_mode_adds_and_removes_only_queued_songs() {
             },
         )
         .expect("queue Beta removal");
+    let (_, estimate) = store.estimate_music(device).expect("project only Alpha");
+    let estimate = estimate.expect("capacity was reported by the phone");
+    assert_eq!(estimate.tracks, 1);
+    assert_eq!(estimate.audio_bytes, 150_000);
     let sync = run().await.expect("apply manual edits");
     assert_eq!((sync.added, sync.removed), (1, 1));
     let requested = store

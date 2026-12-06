@@ -190,15 +190,6 @@ pub(crate) fn estimate(
 ) -> MusicEstimate {
     let used = storage.capacity.saturating_sub(storage.free);
     let other = used.saturating_sub(storage.audio);
-    if settings.mode == MusicMode::Manual {
-        return MusicEstimate {
-            audio_bytes: storage.audio,
-            free_bytes: storage.free,
-            other_bytes: other,
-            extra_bytes: 0,
-            tracks: have.len() as u64,
-        };
-    }
     let known = have
         .iter()
         .map(|h| (h.track, h.file_rev))
@@ -221,7 +212,27 @@ pub(crate) fn estimate(
     let (kept_bytes, kept_count) = kept.fold((0u64, 0u64), |(bytes, count), row| {
         (bytes.saturating_add(row.size), count + 1)
     });
-    let audio = kept_bytes.saturating_add(desired.bytes_to_add);
+    let adds = desired.batches.iter().flat_map(|batch| &batch.files);
+    let (bytes_before_copy, projected_count) = if settings.mode == MusicMode::Manual {
+        // Add the portion of the last report we cannot match to managed
+        // tracks. Compute known copies from acknowledgments because the report
+        // may still describe the phone before its last sync.
+        let known_audio = library
+            .iter()
+            .filter(|row| known.get(&row.track) == Some(&row.file_rev))
+            .fold(0u64, |bytes, row| bytes.saturating_add(row.size));
+        let new_tracks = adds.filter(|file| !known.contains_key(&file.track)).count();
+        (
+            kept_bytes.saturating_add(storage.audio.saturating_sub(known_audio)),
+            known
+                .len()
+                .saturating_sub(desired.remove.len())
+                .saturating_add(new_tracks) as u64,
+        )
+    } else {
+        (kept_bytes, kept_count + adds.count() as u64)
+    };
+    let audio = bytes_before_copy.saturating_add(desired.bytes_to_add);
     let budget = storage
         .free
         .saturating_sub(settings.reserve(storage.reserve));
@@ -239,11 +250,6 @@ pub(crate) fn estimate(
         free_bytes: storage.capacity.saturating_sub(other.saturating_add(audio)),
         other_bytes: other,
         extra_bytes: extra,
-        tracks: kept_count
-            + desired
-                .batches
-                .iter()
-                .map(|b| b.files.len() as u64)
-                .sum::<u64>(),
+        tracks: projected_count,
     }
 }

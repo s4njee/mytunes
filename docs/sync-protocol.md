@@ -78,6 +78,8 @@ Request:
 ```
 Response: `{"session":"<random 128-bit, hex>","expires_in":900}`. The session expires after 15 minutes without a request. The desktop records capacity, free space and the optional audio size as one snapshot before transfer starts. These are the device’s reported figures, not post-copy estimates. The desktop can override the reported reserve and choose either the entire library or the union of selected playlists, artists, albums, and genres, optionally filtering unchecked songs.
 
+In manual mode, sync uses the saved list of songs for this phone. Adding a playlist queues its songs without changing the phone’s playlists. Removing songs only affects tracks managed by this desktop, and missing originals are skipped. Manual mode does not start automatically on reconnect. The same storage budget applies as in automatic mode.
+
 ### 3.3 `PUT /v1/sync/{session}/have`
 Body: `application/vnd.mytunes.have.v1+zstd`. This is zstd-compressed bytes of **sorted, fixed-width records**, one per track on the phone:
 
