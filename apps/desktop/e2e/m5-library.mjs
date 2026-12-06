@@ -5,6 +5,10 @@ import { fileURLToPath } from "node:url";
 
 const fixture = fileURLToPath(new URL("../../../fixtures/audio/smoke.wav", import.meta.url));
 const firstSong = "00000000-0000-4000-8000-000000000011";
+const fixtureHash = Buffer.from(
+  "80733621f90346239b9f8f2cfca901933616ad095c68ff0a6029ab7e1f54cf0f",
+  "hex",
+);
 
 function seed(dbPath) {
   const db = new DatabaseSync(dbPath);
@@ -23,8 +27,8 @@ function seed(dbPath) {
       db.exec(`DROP INDEX ${name}`);
     }
     const insert = db.prepare(`INSERT INTO tracks (id, file_path, title, artist, album,
-      codec, duration_ms, bitrate, sample_rate, size_bytes, missing)
-      VALUES (?, ?, ?, 'Sample artist', ?, 'wav', 250, 705, 44100, 22094, ?)`);
+      codec, duration_ms, bitrate, sample_rate, size_bytes, missing, file_hash)
+      VALUES (?, ?, ?, 'Sample artist', ?, 'wav', 250, 705, 44100, 22094, ?, ?)`);
     for (const [slot, title, album] of [
       [1, "First Light", "Coastal Radio"],
       [2, "Blue Hour", "Coastal Radio"],
@@ -38,6 +42,7 @@ function seed(dbPath) {
         title,
         album,
         slot === 3 ? 1 : 0,
+        slot === 3 ? null : fixtureHash,
       );
     }
   } finally {
@@ -160,6 +165,19 @@ export async function checkM5Library({ dbPath, sessionPath: s, wd, find, setting
       await click(".source-device .source-button");
       await find('.manual-tracks input[aria-label="Select First Light"]');
     }
+    const projected = await wd("POST", `${s}/execute/async`, {
+      script: `const done = arguments[arguments.length - 1];
+        let attempts = 60;
+        const check = () => {
+          const label = document.querySelector('.sync-music .sync-capacity figcaption')?.textContent;
+          if (label?.startsWith('Projected storage · 1 song') || attempts-- === 0) done(label);
+          else setTimeout(check, 50);
+        };
+        check();`,
+      args: [],
+    });
+    if (!projected?.startsWith("Projected storage · 1 song"))
+      throw new Error(`Unexpected manual storage estimate: ${projected}`);
     await screenshot(`manual-${theme}`);
   }
   console.log(

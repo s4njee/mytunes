@@ -118,9 +118,14 @@ try {
     throw new Error(`element not found: ${css}`);
   };
 
-  const title = await wd("GET", `${s}/title`);
   await find(".track-table");
   await find(".library-summary");
+  // WebView2 can create a session before the app document has loaded.
+  const title = await wd("POST", `${s}/execute/sync`, {
+    script: "return document.title;",
+    args: [],
+  });
+  if (title !== "MyTunes") throw new Error(`Unexpected app title: ${JSON.stringify(title)}`);
   if (!existsSync(dbPath)) {
     throw new Error(`The app did not open the isolated test library at ${dbPath}`);
   }
@@ -288,7 +293,8 @@ try {
   console.log(
     "Typed IPC, player subscription, restored layout and remote content protection passed",
   );
-  ok = title === "MyTunes" && message === "0 songs, 0 min, 0 B";
+  if (message !== "0 songs, 0 min, 0 B") throw new Error(`Unexpected empty library: ${message}`);
+  ok = true;
 } catch (e) {
   console.error(e);
 } finally {
