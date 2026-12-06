@@ -180,7 +180,14 @@ void main() {
       await select(5);
       await choose(DeviceSetting.theme, ThemeMode.dark.index);
       await back();
-      await select(2); // Now Playing.
+      // Clearing the draft drops its playback queue. Open the same song from
+      // the library and confirm the rating belongs to the song, not the queue.
+      await select(0); // Music.
+      await select(3); // Songs.
+      await show('Pod Fixture');
+      await select(0);
+      expect(navigation().screen, PodScreen.nowPlaying);
+      await show('Pod Fixture');
       await show('SHUF · RPT');
       if (screenshots) await binding.takeScreenshot('dark-playback-modes');
       wheel().onCentre!();
