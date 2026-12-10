@@ -18,7 +18,7 @@ dev-import = ["mt-db/device-seeding"]
 
 [dependencies]
 anyhow = "=1.0.104"
-blake3 = "=1.8.7"
+blake3 = "=1.8.9"
 mt-audio.workspace = true
 mt-db.workspace = true
 mt-sync-client.workspace = true
