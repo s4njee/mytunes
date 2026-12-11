@@ -18,7 +18,7 @@ hyper-util = { version = "=0.1.21", features = ["server-auto", "service", "tokio
 mdns-sd = "=0.22.1"
 mt-db.workspace = true
 mt-sync-proto.workspace = true
-rcgen = { version = "=0.14.10", default-features = false, features = ["crypto", "ring"] }
+rcgen = { version = "=0.14.12", default-features = false, features = ["crypto", "ring"] }
 rusqlite.workspace = true
 rustls = { version = "=0.23.48", default-features = false, features = ["ring", "std"] }
 serde.workspace = true
