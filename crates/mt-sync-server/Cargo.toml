@@ -25,7 +25,7 @@ serde.workspace = true
 serde_json.workspace = true
 specta.workspace = true
 specta-typescript.workspace = true
-sha2 = "=0.10.9"
+sha2 = "=0.11.1"
 thiserror.workspace = true
 tokio = { version = "1.54.1", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring"] }
