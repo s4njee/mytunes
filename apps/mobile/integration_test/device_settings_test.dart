@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -91,6 +92,16 @@ void registerDeviceSettingsTests(IntegrationTestWidgetsFlutterBinding binding) {
         await select(index);
       }
 
+      Future<void> showAcceleration() async {
+        await select(DeviceSetting.wheelAcceleration.index);
+        await show('Off');
+        await show('On');
+        final title = tester.renderObject<RenderParagraph>(
+          find.text('WHEEL ACCELERATION'),
+        );
+        expect(title.didExceedMaxLines, isFalse);
+      }
+
       void expectRatingVisible() {
         final display = tester.getRect(find.byType(NowPlaying));
         final rating = tester.getRect(find.text('4 OF 5 STARS'));
@@ -118,6 +129,9 @@ void registerDeviceSettingsTests(IntegrationTestWidgetsFlutterBinding binding) {
       await show('Both');
       if (screenshots) await binding.takeScreenshot('dark-clicker');
       await back();
+      await showAcceleration();
+      if (screenshots) await binding.takeScreenshot('dark-wheel-acceleration');
+      await back();
       await choose(DeviceSetting.theme, ThemeMode.light.index);
       expect(MtTheme.of(tester.element(find.text('SETTINGS'))), MtTheme.light);
       if (screenshots) await binding.takeScreenshot('light-settings');
@@ -125,6 +139,9 @@ void registerDeviceSettingsTests(IntegrationTestWidgetsFlutterBinding binding) {
       await show('Both');
       if (screenshots) await binding.takeScreenshot('light-clicker');
       await back();
+      await showAcceleration();
+      if (screenshots) await binding.takeScreenshot('light-wheel-acceleration');
+      await select(1);
 
       await select(DeviceSetting.about.index);
       final version = await const MethodChannel('mytunes/platform')
@@ -218,6 +235,7 @@ void registerDeviceSettingsTests(IntegrationTestWidgetsFlutterBinding binding) {
       )!;
       expect(persisted.theme, ThemeMode.dark);
       expect(persisted.clicker, WheelClicker.off);
+      expect(persisted.wheelAcceleration, isTrue);
       expect(persisted.playbackModes.repeat, PlaybackRepeat.all);
       expect(persisted.equalizer.soundCheck, isTrue);
       expect(persisted.equalizer.preset, EqPreset.acoustic);

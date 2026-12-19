@@ -12,6 +12,7 @@ import 'package:mytunes_pod/library_menu.dart';
 import 'package:mytunes_pod/main.dart';
 import 'package:mytunes_pod/pod_navigation.dart';
 import 'package:mytunes_pod/pod_shell.dart';
+import 'package:mytunes_pod/src/device_settings.dart';
 import 'package:mytunes_pod/theme/mt_theme.dart';
 import 'package:mytunes_pod/src/rust/api/sync.dart';
 import 'package:mytunes_pod/sync_flow.dart';
@@ -226,7 +227,7 @@ void main() {
     await start(tester, backend);
     await turn(tester, 4); // Root Settings before any song has played.
     await centre(tester);
-    await turn(tester, 9); // Unpair.
+    await turn(tester, DeviceSetting.unpair.index);
     await centre(tester);
     expect(find.text('Unpair from freya?'), findsOneWidget);
     await centre(tester); // Default is Keep Pairing.
